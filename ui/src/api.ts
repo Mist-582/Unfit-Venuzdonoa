@@ -10,6 +10,7 @@ import type {
   ExclusionItem,
   FeedDescriptor,
   FeedUpdateReport,
+  LogicalDriveInfo,
   NetworkConnectionEntry,
   ProcessEntry,
   QuarantineEntry,
@@ -23,6 +24,7 @@ import type {
   UsbDriveInfo,
   UsbGuardConfig,
   UsbGuardStatus,
+  UsbScanProgress,
   UsbScanRecord,
   WebShieldStatus,
   WindowsHealthReport,
@@ -164,6 +166,12 @@ export const api = {
   runWindowsAutoRepair: (deepOsRepair: boolean) =>
     invoke<WindowsHealthReport>("run_windows_auto_repair", { deepOsRepair }),
 
+  getLogicalDrives: () => invoke<LogicalDriveInfo[]>("get_logical_drives"),
+  pickFolder: (initialDir?: string) =>
+    invoke<string | null>("pick_folder", { initialDir: initialDir || null }),
+  pickFile: (initialDir?: string) =>
+    invoke<string | null>("pick_file", { initialDir: initialDir || null }),
+
   runAsmBenchmark: () =>
     invoke<{
       cpu_brand: string;
@@ -189,6 +197,8 @@ export const api = {
     cb: (p: { root: string; label: string }) => void
   ): Promise<UnlistenFn> =>
     listen<{ root: string; label: string }>("usb-scan-started", (e) => cb(e.payload)),
+  onUsbScanProgress: (cb: (p: UsbScanProgress) => void): Promise<UnlistenFn> =>
+    listen<UsbScanProgress>("usb-scan-progress", (e) => cb(e.payload)),
   onUsbScanCompleted: (cb: (r: UsbScanRecord) => void): Promise<UnlistenFn> =>
     listen<UsbScanRecord>("usb-scan-completed", (e) => cb(e.payload)),
   onWindowsRepaired: (cb: (r: WindowsHealthReport) => void): Promise<UnlistenFn> =>

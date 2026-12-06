@@ -73,11 +73,25 @@ pub struct UsbScanRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsbScanProgress {
+    pub root: String,
+    pub label: String,
+    pub scanned_files: usize,
+    pub total_files: usize,
+    pub percent: f32,
+    pub threats_found: usize,
+    pub speed_mb_s: f64,
+    pub current_file: String,
+    pub phase: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsbGuardStatus {
     pub enabled: bool,
     pub auto_quarantine: bool,
     pub auto_unhide_on_worm: bool,
     pub scanning_drive: Option<String>,
+    pub active_progress: Option<UsbScanProgress>,
     pub history: Vec<UsbScanRecord>,
 }
 
@@ -186,6 +200,7 @@ pub struct UsbAutoGuard {
     config: Arc<RwLock<UsbGuardConfig>>,
     running: Arc<AtomicBool>,
     scanning_drive: Arc<RwLock<Option<String>>>,
+    active_progress: Arc<RwLock<Option<UsbScanProgress>>>,
     history: Arc<RwLock<VecDeque<UsbScanRecord>>>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -202,6 +217,7 @@ impl UsbAutoGuard {
             config: Arc::new(RwLock::new(UsbGuardConfig::load())),
             running: Arc::new(AtomicBool::new(false)),
             scanning_drive: Arc::new(RwLock::new(None)),
+            active_progress: Arc::new(RwLock::new(None)),
             history: Arc::new(RwLock::new(VecDeque::with_capacity(50))),
             handle: None,
         }
@@ -226,6 +242,11 @@ impl UsbAutoGuard {
             .read()
             .ok()
             .and_then(|s| s.clone());
+        let active_progress = self
+            .active_progress
+            .read()
+            .ok()
+            .and_then(|p| p.clone());
         let history = self
             .history
             .read()
@@ -236,20 +257,23 @@ impl UsbAutoGuard {
             auto_quarantine: cfg.auto_quarantine,
             auto_unhide_on_worm: cfg.auto_unhide_on_worm,
             scanning_drive,
+            active_progress,
             history,
         }
     }
 
-    pub fn start<FStart, FDone, FThreat>(
+    pub fn start<FStart, FProgress, FDone, FThreat>(
         &mut self,
         db: Arc<RwLock<ThreatDatabase>>,
         yara: Arc<RwLock<Arc<YaraScanner>>>,
         eco: Arc<RwLock<EcoConfig>>,
         on_start: FStart,
+        on_progress: FProgress,
         on_done: FDone,
         on_threat: FThreat,
     ) where
         FStart: Fn(String, String) + Send + Sync + 'static,
+        FProgress: Fn(UsbScanProgress) + Send + Sync + 'static,
         FDone: Fn(UsbScanRecord) + Send + Sync + 'static,
         FThreat: Fn(ThreatFinding) + Send + Sync + 'static,
     {
@@ -261,7 +285,9 @@ impl UsbAutoGuard {
         let config = Arc::clone(&self.config);
         let running = Arc::clone(&self.running);
         let scanning_drive = Arc::clone(&self.scanning_drive);
+        let active_progress = Arc::clone(&self.active_progress);
         let history = Arc::clone(&self.history);
+        let on_progress = Arc::new(on_progress);
 
         let handle = std::thread::spawn(move || {
             #[cfg(windows)]
@@ -340,6 +366,10 @@ impl UsbAutoGuard {
 
                         let record = if let (Some(db_val), Some(yara_val)) = (db_snap, yara_snap) {
                             let auto_q = cfg.auto_quarantine && dtype != DRIVE_CDROM;
+                            let root_c = root.clone();
+                            let label_c = label.clone();
+                            let ap_c = Arc::clone(&active_progress);
+                            let on_prog_c = Arc::clone(&on_progress);
                             match scanner::run_scan(
                                 ScanMode::Custom,
                                 vec![PathBuf::from(&root)],
@@ -348,7 +378,23 @@ impl UsbAutoGuard {
                                 &eco_snap,
                                 auto_q,
                                 Arc::new(AtomicBool::new(false)),
-                                |_| {},
+                                move |p| {
+                                    let usb_p = UsbScanProgress {
+                                        root: root_c.clone(),
+                                        label: label_c.clone(),
+                                        scanned_files: p.scanned_files,
+                                        total_files: p.total_files,
+                                        percent: p.percent,
+                                        threats_found: p.threats_found,
+                                        speed_mb_s: p.speed_mb_s,
+                                        current_file: p.current_file,
+                                        phase: p.phase,
+                                    };
+                                    if let Ok(mut g) = ap_c.write() {
+                                        *g = Some(usb_p.clone());
+                                    }
+                                    on_prog_c(usb_p);
+                                },
                             ) {
                                 Ok(mut summary) => {
                                     // Explicitly scan root autorun.inf if hidden
@@ -436,6 +482,9 @@ impl UsbAutoGuard {
                         if let Ok(mut g) = scanning_drive.write() {
                             *g = None;
                         }
+                        if let Ok(mut g) = active_progress.write() {
+                            *g = None;
+                        }
                         if let Ok(mut hist) = history.write() {
                             hist.push_front(record.clone());
                             if hist.len() > 50 {
@@ -448,7 +497,7 @@ impl UsbAutoGuard {
             }
             #[cfg(not(windows))]
             {
-                let _ = (db, yara, eco, on_start, on_done, on_threat, config, scanning_drive, history);
+                let _ = (db, yara, eco, on_start, on_progress, on_done, on_threat, config, scanning_drive, active_progress, history);
                 while running.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(1000));
                 }

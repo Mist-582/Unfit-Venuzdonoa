@@ -108,6 +108,8 @@ export interface ScanProgress {
   threats_found: number;
   current_file: string;
   speed_mb_s: number;
+  percent: number;
+  phase: string;
   finished: boolean;
   cancelled: boolean;
 }
@@ -267,12 +269,34 @@ export interface UsbScanRecord {
   status: string;
 }
 
+export interface UsbScanProgress {
+  root: string;
+  label: string;
+  scanned_files: number;
+  total_files: number;
+  percent: number;
+  threats_found: number;
+  speed_mb_s: number;
+  current_file: string;
+  phase: string;
+}
+
 export interface UsbGuardStatus {
   enabled: boolean;
   auto_quarantine: boolean;
   auto_unhide_on_worm: boolean;
   scanning_drive?: string | null;
+  active_progress?: UsbScanProgress | null;
   history: UsbScanRecord[];
+}
+
+export interface LogicalDriveInfo {
+  root: string;
+  label: string;
+  drive_type: string;
+  total_gb: number;
+  free_gb: number;
+  is_removable: boolean;
 }
 
 export interface AutoRepairConfig {

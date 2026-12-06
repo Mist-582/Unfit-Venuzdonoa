@@ -1,7 +1,7 @@
 use engine_core::ai_engine::ThreatVerdict;
 use engine_core::exclusions::ExclusionItem;
 use engine_core::hardening::{
-    self, AutorunEntry, CleanerReport, ShredReport, SystemHealth, UsbDriveInfo,
+    self, AutorunEntry, CleanerReport, LogicalDriveInfo, ShredReport, SystemHealth, UsbDriveInfo,
     WindowsSecurityStatus,
 };
 use engine_core::network_shield::{self, NetworkConnectionEntry, WebShieldStatus};
@@ -179,6 +179,7 @@ fn start_realtime_shield_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
 fn start_usb_guard_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
     if let Ok(mut ug) = engine.usb_guard.lock() {
         let eng_start_app = app.clone();
+        let eng_prog_app = app.clone();
         let eng_done_app = app.clone();
         let eng_threat_app = app.clone();
         let eng_ref = Arc::clone(engine);
@@ -191,6 +192,9 @@ fn start_usb_guard_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
                     "usb-scan-started",
                     serde_json::json!({ "root": root, "label": label }),
                 );
+            },
+            move |progress| {
+                let _ = eng_prog_app.emit("usb-scan-progress", &progress);
             },
             move |record| {
                 let _ = eng_done_app.emit("usb-scan-completed", &record);
@@ -744,6 +748,27 @@ async fn run_windows_auto_repair(
 }
 
 #[tauri::command]
+fn get_logical_drives() -> Vec<LogicalDriveInfo> {
+    hardening::list_all_logical_drives()
+}
+
+#[tauri::command]
+async fn pick_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || hardening::pick_folder_dialog(initial_dir.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_file(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || hardening::pick_file_dialog(initial_dir.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn run_asm_benchmark() -> serde_json::Value {
     let caps = engine_asm::detect_cpu_capabilities();
     let buf: Vec<u8> = (0..(16 * 1024 * 1024usize))
@@ -1028,6 +1053,9 @@ pub fn run() {
             set_auto_repair_config,
             run_windows_health_check,
             run_windows_auto_repair,
+            get_logical_drives,
+            pick_folder,
+            pick_file,
             run_asm_benchmark,
         ])
         .run(tauri::generate_context!())

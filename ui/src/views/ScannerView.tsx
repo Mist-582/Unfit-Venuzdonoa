@@ -1,16 +1,21 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  File,
   FileSearch,
   FlaskConical,
+  FolderOpen,
   FolderSearch,
   HardDrive,
   Lock,
   Play,
+  RefreshCw,
   Square,
+  Usb,
   Zap,
 } from "lucide-react";
-import type { ScanProgress, ScanSummary, ThreatFinding } from "../types";
+import { api } from "../api";
+import type { LogicalDriveInfo, ScanProgress, ScanSummary, ThreatFinding } from "../types";
 
 interface Props {
   scanning: boolean;
@@ -37,10 +42,56 @@ export const ScannerView: React.FC<Props> = ({
 }) => {
   const [customPath, setCustomPath] = useState("C:\\Users");
   const [autoQuarantine, setAutoQuarantine] = useState(false);
+  const [drives, setDrives] = useState<LogicalDriveInfo[]>([]);
+  const [selectedDrives, setSelectedDrives] = useState<string[]>([]);
+  const [pickingPath, setPickingPath] = useState(false);
+
+  const loadDrives = async () => {
+    try {
+      setDrives(await api.getLogicalDrives());
+    } catch {
+      // ignore outside Tauri
+    }
+  };
+
+  useEffect(() => {
+    loadDrives();
+  }, []);
+
+  const toggleDriveSelection = (root: string) => {
+    setSelectedDrives((prev) =>
+      prev.includes(root) ? prev.filter((d) => d !== root) : [...prev, root]
+    );
+  };
+
+  const handlePickFolder = async () => {
+    setPickingPath(true);
+    try {
+      const chosen = await api.pickFolder(customPath);
+      if (chosen) setCustomPath(chosen);
+    } finally {
+      setPickingPath(false);
+    }
+  };
+
+  const handlePickFile = async () => {
+    setPickingPath(true);
+    try {
+      const chosen = await api.pickFile(customPath);
+      if (chosen) setCustomPath(chosen);
+    } finally {
+      setPickingPath(false);
+    }
+  };
 
   const pct =
     progress && progress.total_files > 0
-      ? Math.min(100, Math.round((progress.scanned_files / progress.total_files) * 100))
+      ? Math.min(
+          100,
+          progress.percent ?? (progress.scanned_files / progress.total_files) * 100
+        )
+      : progress?.finished && !progress.cancelled
+      ? 100
       : 0;
 
   return (
@@ -104,61 +155,181 @@ export const ScannerView: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Custom path scan */}
-        <div className="flex flex-col sm:flex-row gap-2 pt-2">
+        {/* Custom path scan with native Windows folder/file pickers */}
+        <div className="flex flex-col lg:flex-row gap-2 pt-2">
           <div className="relative flex-1">
-            <FolderSearch
-              className="w-4 h-4 absolute left-3 top-3"
-              style={{ color: "var(--muted)" }}
-            />
+            <button
+              type="button"
+              onClick={handlePickFolder}
+              disabled={scanning || pickingPath}
+              title="Нажмите, чтобы выбрать папку через Проводник"
+              className="absolute left-2.5 top-2.5 p-0.5 rounded hover:opacity-80"
+            >
+              <FolderSearch className="w-4 h-4" style={{ color: "var(--primary)" }} />
+            </button>
             <input
               type="text"
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
-              placeholder="Путь к папке или файлу (например C:\Downloads\suspicious.exe)"
+              placeholder="Путь к папке, диску или файлу (например D:\Games или C:\Downloads\app.exe)"
               className="w-full pl-9 pr-3 py-2 rounded-lg text-sm font-mono card-sub focus:outline-none"
             />
           </div>
-          {!scanning ? (
+          <div className="flex flex-wrap gap-2">
             <button
-              onClick={() =>
-                onStartScan(
-                  customPath.includes(".") && !customPath.endsWith("\\")
-                    ? "custom"
-                    : "custom",
-                  [customPath],
-                  autoQuarantine
-                )
-              }
-              className="px-4 py-2 rounded-lg font-semibold text-sm flex items-center justify-center gap-2"
-              style={{ background: "var(--primary)", color: "#fff" }}
+              type="button"
+              disabled={scanning || pickingPath}
+              onClick={handlePickFolder}
+              className="btn-cta card-sub px-3 py-2 text-xs font-semibold flex items-center gap-1.5"
             >
-              <Play className="w-4 h-4" />
-              Сканировать путь
+              <FolderOpen className="w-3.5 h-3.5" style={{ color: "var(--primary)" }} />
+              Выбрать папку
             </button>
-          ) : (
             <button
-              onClick={onCancelScan}
-              className="px-4 py-2 rounded-lg font-semibold text-sm flex items-center justify-center gap-2"
-              style={{ background: "var(--danger)", color: "#fff" }}
+              type="button"
+              disabled={scanning || pickingPath}
+              onClick={handlePickFile}
+              className="btn-cta card-sub px-3 py-2 text-xs font-semibold flex items-center gap-1.5"
             >
-              <Square className="w-4 h-4" />
-              Остановить
+              <File className="w-3.5 h-3.5" style={{ color: "var(--secondary)" }} />
+              Выбрать файл
             </button>
-          )}
+            {!scanning ? (
+              <button
+                disabled={!customPath.trim()}
+                onClick={() => onStartScan("custom", [customPath.trim()], autoQuarantine)}
+                className="btn-cta px-4 py-2 rounded-lg font-semibold text-sm flex items-center justify-center gap-2"
+                style={{ background: "var(--primary)", color: "#fff" }}
+              >
+                <Play className="w-4 h-4" />
+                Сканировать путь
+              </button>
+            ) : (
+              <button
+                onClick={onCancelScan}
+                className="btn-cta px-4 py-2 rounded-lg font-semibold text-sm flex items-center justify-center gap-2"
+                style={{ background: "var(--danger)", color: "#fff" }}
+              >
+                <Square className="w-4 h-4" />
+                Остановить
+              </button>
+            )}
+          </div>
         </div>
+      </div>
+
+      {/* Logical Drives Selector (C:, D:, G:, USB, etc.) */}
+      <div className="card-panel p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-semibold text-base flex items-center gap-2">
+              <HardDrive className="w-4 h-4" style={{ color: "var(--secondary)" }} />
+              Проверка конкретных дисков (C:, D:, G:, USB и др.)
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: "var(--muted)" }}>
+              Выберите один или несколько локальных/внешних дисков для точечной проверки без сканирования остальной системы.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {selectedDrives.length > 0 && !scanning && (
+              <button
+                onClick={() => onStartScan("custom", selectedDrives, autoQuarantine)}
+                className="btn-cta px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5"
+                style={{ background: "var(--primary)", color: "#fff" }}
+              >
+                <Play className="w-3.5 h-3.5" />
+                Проверить выбранные ({selectedDrives.length})
+              </button>
+            )}
+            <button
+              onClick={loadDrives}
+              className="card-sub px-3 py-1.5 text-xs flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Обновить диски
+            </button>
+          </div>
+        </div>
+
+        {drives.length === 0 ? (
+          <div className="text-xs" style={{ color: "var(--muted)" }}>
+            Определение подключенных дисков...
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+            {drives.map((d) => {
+              const checked = selectedDrives.includes(d.root);
+              return (
+                <div
+                  key={d.root}
+                  className="card-sub p-3.5 flex items-center justify-between gap-2"
+                  style={{
+                    borderColor: checked ? "var(--primary)" : undefined,
+                  }}
+                >
+                  <label className="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleDriveSelection(d.root)}
+                      className="accent-rose-600 shrink-0"
+                    />
+                    {d.is_removable ? (
+                      <Usb className="w-4 h-4 shrink-0" style={{ color: "var(--secondary)" }} />
+                    ) : (
+                      <HardDrive className="w-4 h-4 shrink-0" style={{ color: "var(--primary)" }} />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm truncate">
+                        {d.root} ({d.label})
+                      </div>
+                      <div className="text-[11px] truncate" style={{ color: "var(--muted)" }}>
+                        {d.drive_type} · Свободно {d.free_gb.toFixed(1)} / {d.total_gb.toFixed(1)} ГБ
+                      </div>
+                    </div>
+                  </label>
+                  <button
+                    disabled={scanning}
+                    onClick={() => onStartScan("custom", [d.root], autoQuarantine)}
+                    className="btn-cta px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                  >
+                    Проверить
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Live Progress */}
       {(scanning || progress) && (
         <div className="card-panel p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold">
-              {scanning ? "Идет сканирование..." : progress?.cancelled ? "Отменено" : "Завершено"}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">
+                {scanning
+                  ? progress?.phase || "Идет сканирование..."
+                  : progress?.cancelled
+                  ? "Отменено"
+                  : "Завершено"}
+              </span>
+              <span
+                className="font-mono font-extrabold px-2 py-0.5 rounded-full"
+                style={{ background: "var(--surface-2)", color: "var(--primary)" }}
+              >
+                {pct.toFixed(1)}%
+              </span>
+            </div>
             <span className="font-mono" style={{ color: "var(--muted)" }}>
-              {progress?.scanned_files ?? 0} / {progress?.total_files ?? 0} файлов ·{" "}
-              {(progress?.speed_mb_s ?? 0).toFixed(1)} MB/s · Угроз: {progress?.threats_found ?? 0}
+              {progress?.phase === "Индексация файлов"
+                ? `Найдено: ${(progress?.total_files ?? 0).toLocaleString()} файлов...`
+                : `Проверено: ${(progress?.scanned_files ?? 0).toLocaleString()} из ${(
+                    progress?.total_files ?? 0
+                  ).toLocaleString()} файлов (${pct.toFixed(1)}%) · ${(
+                    progress?.speed_mb_s ?? 0
+                  ).toFixed(1)} MB/s · Угроз: ${progress?.threats_found ?? 0}`}
             </span>
           </div>
           <div className="w-full h-2.5 rounded-full overflow-hidden" style={{ background: "var(--surface-2)" }}>

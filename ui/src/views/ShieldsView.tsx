@@ -7,6 +7,7 @@ import type {
   UsbDriveInfo,
   UsbGuardConfig,
   UsbGuardStatus,
+  UsbScanProgress,
 } from "../types";
 
 interface Props {
@@ -31,6 +32,7 @@ export const ShieldsView: React.FC<Props> = ({
   const [ransom, setRansom] = useState<RansomwareStatus | null>(null);
   const [usbDrives, setUsbDrives] = useState<UsbDriveInfo[]>([]);
   const [usbGuard, setUsbGuard] = useState<UsbGuardStatus | null>(null);
+  const [usbLiveProg, setUsbLiveProg] = useState<UsbScanProgress | null>(null);
 
   const refresh = async () => {
     try {
@@ -39,7 +41,13 @@ export const ShieldsView: React.FC<Props> = ({
       setEvents(evs);
       setRansom(await api.getRansomwareStatus());
       setUsbDrives(await api.getUsbDrives());
-      setUsbGuard(await api.getUsbGuardStatus());
+      const ug = await api.getUsbGuardStatus();
+      setUsbGuard(ug);
+      if (!ug.scanning_drive) {
+        setUsbLiveProg(null);
+      } else if (ug.active_progress) {
+        setUsbLiveProg(ug.active_progress);
+      }
     } catch {
       // ignore initial errors
     }
@@ -71,7 +79,20 @@ export const ShieldsView: React.FC<Props> = ({
   useEffect(() => {
     refresh();
     const id = setInterval(refresh, 3000);
-    return () => clearInterval(id);
+    let unlistenProg: (() => void) | undefined;
+    let unlistenDone: (() => void) | undefined;
+    api.onUsbScanProgress((p) => setUsbLiveProg(p)).then((u) => (unlistenProg = u));
+    api
+      .onUsbScanCompleted(() => {
+        setUsbLiveProg(null);
+        refresh();
+      })
+      .then((u) => (unlistenDone = u));
+    return () => {
+      clearInterval(id);
+      unlistenProg?.();
+      unlistenDone?.();
+    };
   }, [realtimeActive]);
 
   return (
@@ -233,13 +254,46 @@ export const ShieldsView: React.FC<Props> = ({
           </div>
         )}
 
-        {usbGuard?.scanning_drive && (
+        {(usbLiveProg || usbGuard?.scanning_drive) && (
           <div
-            className="card-sub px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2"
-            style={{ borderColor: "var(--primary)", color: "var(--primary)" }}
+            className="card-sub p-4 space-y-2.5 text-xs"
+            style={{ borderColor: "var(--primary)" }}
           >
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Выполняется автоматическое сканирование носителя {usbGuard.scanning_drive}...
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold" style={{ color: "var(--primary)" }}>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>
+                  Автосканирование {usbLiveProg?.root ?? usbGuard?.scanning_drive}
+                  {usbLiveProg?.label ? ` (${usbLiveProg.label})` : ""} ·{" "}
+                  {usbLiveProg?.phase || "Сканирование"}
+                </span>
+              </div>
+              <div className="flex items-center gap-3 font-mono">
+                <span style={{ color: "var(--muted)" }}>
+                  {usbLiveProg?.phase === "Индексация файлов"
+                    ? `Найдено: ${usbLiveProg.total_files.toLocaleString()} файлов...`
+                    : `Проверено: ${(usbLiveProg?.scanned_files ?? 0).toLocaleString()} из ${(
+                        usbLiveProg?.total_files ?? 0
+                      ).toLocaleString()} · ${(usbLiveProg?.speed_mb_s ?? 0).toFixed(1)} MB/s · Угроз: ${
+                        usbLiveProg?.threats_found ?? 0
+                      }`}
+                </span>
+                <span className="font-extrabold text-sm" style={{ color: "var(--primary)" }}>
+                  {(usbLiveProg?.percent ?? 0).toFixed(1)}%
+                </span>
+              </div>
+            </div>
+            <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: "var(--surface)" }}>
+              <div
+                className="h-full transition-all duration-150"
+                style={{ width: `${usbLiveProg?.percent ?? 0}%`, background: "var(--primary)" }}
+              />
+            </div>
+            {usbLiveProg?.current_file && (
+              <div className="font-mono truncate" style={{ color: "var(--muted)" }}>
+                {usbLiveProg.current_file}
+              </div>
+            )}
           </div>
         )}
 

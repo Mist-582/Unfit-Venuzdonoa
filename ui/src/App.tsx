@@ -20,6 +20,7 @@ import type {
   ScanSummary,
   ThemeId,
   ThreatFinding,
+  UsbScanProgress,
 } from "./types";
 import { AboutView } from "./views/AboutView";
 import { DashboardView } from "./views/DashboardView";
@@ -58,8 +59,10 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const [scanning, setScanning] = useState(false);
+  const [scanLabel, setScanLabel] = useState("Сканирование");
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [lastSummary, setLastSummary] = useState<ScanSummary | null>(null);
+  const [usbProgress, setUsbProgress] = useState<UsbScanProgress | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -82,6 +85,10 @@ export default function App() {
 
   useEffect(() => {
     refreshOverview();
+    api
+      .getUsbGuardStatus()
+      .then((s) => setUsbProgress(s.active_progress ?? null))
+      .catch(() => {});
     let unlistenProgress: (() => void) | undefined;
     let unlistenThreat: (() => void) | undefined;
     let unlistenRansom: (() => void) | undefined;
@@ -89,6 +96,7 @@ export default function App() {
     let unlistenAppUpd: (() => void) | undefined;
     let unlistenTrayRt: (() => void) | undefined;
     let unlistenUsbStart: (() => void) | undefined;
+    let unlistenUsbProg: (() => void) | undefined;
     let unlistenUsbDone: (() => void) | undefined;
     let unlistenWinRepair: (() => void) | undefined;
 
@@ -126,7 +134,11 @@ export default function App() {
       })
       .then((u) => (unlistenUsbStart = u));
     api
+      .onUsbScanProgress((p) => setUsbProgress(p))
+      .then((u) => (unlistenUsbProg = u));
+    api
       .onUsbScanCompleted((r) => {
+        setUsbProgress(null);
         showToast(
           r.threats_found > 0
             ? `USB ${r.root}: найдено угроз ${r.threats_found}, изолировано ${r.auto_quarantined}, восстановлено скрытых файлов: ${r.unhidden_files}`
@@ -156,6 +168,7 @@ export default function App() {
       unlistenAppUpd?.();
       unlistenTrayRt?.();
       unlistenUsbStart?.();
+      unlistenUsbProg?.();
       unlistenUsbDone?.();
       unlistenWinRepair?.();
     };
@@ -171,6 +184,15 @@ export default function App() {
     paths: string[],
     autoQuarantine: boolean
   ) => {
+    const label =
+      mode === "quick"
+        ? "Быстрая проверка системы"
+        : mode === "full"
+        ? "Полная проверка всех дисков"
+        : paths.length > 1
+        ? `Выборочная проверка (${paths.length} дисков/путей)`
+        : `Проверка: ${paths[0] || "выбранный путь"}`;
+    setScanLabel(label);
     setTab("scanner");
     setScanning(true);
     setScanProgress(null);
@@ -395,6 +417,30 @@ export default function App() {
                 Активен
               </span>
             </div>
+            {scanning && scanProgress && (
+              <button
+                onClick={() => setTab("scanner")}
+                className="w-full mt-1 pt-1.5 border-t flex justify-between text-left"
+                style={{ borderColor: "var(--border)", color: "var(--primary)" }}
+              >
+                <span className="truncate font-semibold">Сканер</span>
+                <span className="font-mono font-bold">
+                  {Math.round(scanProgress.percent ?? 0)}%
+                </span>
+              </button>
+            )}
+            {usbProgress && (
+              <button
+                onClick={() => setTab("realtime")}
+                className="w-full pt-1 flex justify-between text-left"
+                style={{ color: "var(--secondary)" }}
+              >
+                <span className="truncate font-semibold">USB {usbProgress.root}</span>
+                <span className="font-mono font-bold">
+                  {Math.round(usbProgress.percent ?? 0)}%
+                </span>
+              </button>
+            )}
           </div>
         </aside>
 
@@ -433,6 +479,11 @@ export default function App() {
                 <DashboardView
                   overview={overview}
                   theme={theme}
+                  scanning={scanning}
+                  scanLabel={scanLabel}
+                  scanProgress={scanProgress}
+                  usbProgress={usbProgress}
+                  onCancelScan={() => api.cancelScan()}
                   onQuickScan={() => handleStartScan("quick", [], false)}
                   onFullScan={() => handleStartScan("full", [], false)}
                   onToggleRealtime={(next) =>

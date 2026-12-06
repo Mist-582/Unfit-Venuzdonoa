@@ -85,6 +85,10 @@ pub struct ScanProgress {
     pub threats_found: usize,
     pub current_file: String,
     pub speed_mb_s: f64,
+    #[serde(default)]
+    pub percent: f32,
+    #[serde(default)]
+    pub phase: String,
     pub finished: bool,
     pub cancelled: bool,
 }
@@ -384,6 +388,20 @@ where
         .saturating_mul(1024 * 1024)
         .clamp(1024 * 1024, MAX_SCAN_FILE_BYTES);
 
+    on_progress(ScanProgress {
+        scanned_files: 0,
+        total_files: 0,
+        bytes_scanned: 0,
+        threats_found: 0,
+        current_file: "Поиск и индексация файлов...".into(),
+        speed_mb_s: 0.0,
+        percent: 0.0,
+        phase: "Индексация файлов".into(),
+        finished: false,
+        cancelled: false,
+    });
+
+    let mut last_discovery_emit = Instant::now();
     let mut files: Vec<PathBuf> = Vec::new();
     for target in targets {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -403,14 +421,49 @@ where
                 .filter_entry(|e| !e.file_type().is_dir() || !should_skip_dir(e.path()));
 
             for entry in walker.flatten() {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    break;
+                }
                 if entry.file_type().is_file() {
-                    files.push(entry.into_path());
+                    let p = entry.into_path();
+                    if last_discovery_emit.elapsed().as_millis() >= 100 {
+                        on_progress(ScanProgress {
+                            scanned_files: 0,
+                            total_files: files.len() + 1,
+                            bytes_scanned: 0,
+                            threats_found: 0,
+                            current_file: format!(
+                                "Индексация: найдено {} файлов ({})...",
+                                files.len() + 1,
+                                p.display()
+                            ),
+                            speed_mb_s: 0.0,
+                            percent: 0.0,
+                            phase: "Индексация файлов".into(),
+                            finished: false,
+                            cancelled: false,
+                        });
+                        last_discovery_emit = Instant::now();
+                    }
+                    files.push(p);
                 }
             }
         }
     }
 
     let total_files = files.len();
+    on_progress(ScanProgress {
+        scanned_files: 0,
+        total_files,
+        bytes_scanned: 0,
+        threats_found: 0,
+        current_file: "Начинаем анализ файлов...".into(),
+        speed_mb_s: 0.0,
+        percent: 0.0,
+        phase: "Сканирование".into(),
+        finished: false,
+        cancelled: cancel_flag.load(Ordering::Relaxed),
+    });
     let scanned_files = Arc::new(AtomicUsize::new(0));
     let bytes_scanned = Arc::new(AtomicU64::new(0));
     let threats_found = Arc::new(AtomicUsize::new(0));
@@ -456,21 +509,31 @@ where
 
         let mut threats = Vec::new();
         let mut last_emit = Instant::now();
+        let mut first_emitted = false;
 
         for (cur_path, finding, _) in rx {
             if let Some(f) = finding {
                 threats.push(f);
             }
-            if last_emit.elapsed().as_millis() >= 90 {
+            if !first_emitted || last_emit.elapsed().as_millis() >= 80 {
+                first_emitted = true;
                 let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
                 let b = bytes_scanned.load(Ordering::Relaxed);
+                let sf = scanned_files.load(Ordering::Relaxed);
+                let pct = if total_files > 0 {
+                    ((sf as f32 / total_files as f32) * 100.0).min(100.0)
+                } else {
+                    100.0
+                };
                 on_progress(ScanProgress {
-                    scanned_files: scanned_files.load(Ordering::Relaxed),
+                    scanned_files: sf,
                     total_files,
                     bytes_scanned: b,
                     threats_found: threats_found.load(Ordering::Relaxed),
                     current_file: cur_path,
                     speed_mb_s: (b as f64 / (1024.0 * 1024.0)) / elapsed_s,
+                    percent: pct,
+                    phase: "Сканирование".into(),
                     finished: false,
                     cancelled: cancel_flag.load(Ordering::Relaxed),
                 });
@@ -484,14 +547,29 @@ where
         let final_scanned = scanned_files.load(Ordering::Relaxed);
         let cancelled = cancel_flag.load(Ordering::Relaxed);
         let throughput = (final_bytes as f64 / (1024.0 * 1024.0)) / elapsed_s;
+        let final_pct = if cancelled && total_files > 0 {
+            ((final_scanned as f32 / total_files as f32) * 100.0).min(100.0)
+        } else {
+            100.0
+        };
 
         on_progress(ScanProgress {
             scanned_files: final_scanned,
             total_files,
             bytes_scanned: final_bytes,
             threats_found: threats.len(),
-            current_file: "Scan Complete".into(),
+            current_file: if cancelled {
+                "Сканирование остановлено пользователем".into()
+            } else {
+                "Проверка завершена".into()
+            },
             speed_mb_s: throughput,
+            percent: final_pct,
+            phase: if cancelled {
+                "Отменено".into()
+            } else {
+                "Завершено".into()
+            },
             finished: true,
             cancelled,
         });

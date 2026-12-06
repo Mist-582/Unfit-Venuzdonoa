@@ -11,10 +11,12 @@ import {
   Loader2,
   Lock,
   Play,
+  ScanSearch,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   Usb,
   Wrench,
   X,
@@ -27,14 +29,21 @@ import { VenuzdonoaCore3D } from "../components/VenuzdonoaCore3D";
 import type {
   AppOverview,
   NavTab,
+  ScanProgress,
   ThemeId,
   ThreatFinding,
+  UsbScanProgress,
   WindowsSecurityStatus,
 } from "../types";
 
 interface Props {
   overview: AppOverview;
   theme: ThemeId;
+  scanning: boolean;
+  scanLabel: string;
+  scanProgress: ScanProgress | null;
+  usbProgress: UsbScanProgress | null;
+  onCancelScan: () => void;
   onQuickScan: () => void;
   onFullScan: () => void;
   onToggleRealtime: (next: boolean) => void;
@@ -52,6 +61,11 @@ interface Props {
 export const DashboardView: React.FC<Props> = ({
   overview,
   theme,
+  scanning,
+  scanLabel,
+  scanProgress,
+  usbProgress,
+  onCancelScan,
   onQuickScan,
   onFullScan,
   onToggleRealtime,
@@ -130,6 +144,12 @@ export const DashboardView: React.FC<Props> = ({
     overview.db_stats.domain_count +
     overview.db_stats.ip_count;
 
+  const manualPct =
+    scanProgress && scanProgress.total_files > 0
+      ? Math.min(100, scanProgress.percent ?? (scanProgress.scanned_files / scanProgress.total_files) * 100)
+      : 0;
+  const isAnyScanning = Boolean((scanning && scanProgress) || usbProgress);
+
   return (
     <div className="space-y-5">
       {/* 3D Hero Citadel Command */}
@@ -159,6 +179,8 @@ export const DashboardView: React.FC<Props> = ({
               <h1 className="font-display text-2xl sm:text-3xl font-extrabold mt-2.5">
                 {threatsCount > 0
                   ? `Обнаружено угроз: ${threatsCount}`
+                  : isAnyScanning
+                  ? "Идет проверка системы и носителей..."
                   : overview.realtime_active
                   ? "Цитадель под абсолютной защитой"
                   : "Ядро готово к бою"}
@@ -241,6 +263,126 @@ export const DashboardView: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {/* Live Active Scan Monitor in Main Menu */}
+      {((scanning && scanProgress) || usbProgress) && (
+        <div className="space-y-3">
+          {scanning && scanProgress && (
+            <div
+              className="card-panel p-5 space-y-3"
+              style={{ borderColor: "var(--primary)", boxShadow: "0 0 24px -10px var(--glow)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Loader2 className="w-4 h-4 animate-spin" style={{ color: "var(--primary)" }} />
+                  <div>
+                    <div className="font-semibold text-sm flex items-center gap-2">
+                      <span>{scanLabel}</span>
+                      <span
+                        className="text-[11px] px-2 py-0.5 rounded-full font-bold"
+                        style={{ background: "var(--surface-2)", color: "var(--primary)" }}
+                      >
+                        {scanProgress.phase || "Сканирование"}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono mt-0.5" style={{ color: "var(--muted)" }}>
+                      {scanProgress.phase === "Индексация файлов"
+                        ? `Найдено файлов: ${scanProgress.total_files.toLocaleString()}...`
+                        : `Проверено: ${scanProgress.scanned_files.toLocaleString()} из ${scanProgress.total_files.toLocaleString()} файлов · ${scanProgress.speed_mb_s.toFixed(1)} MB/s · Угроз: ${scanProgress.threats_found}`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="font-display text-lg font-extrabold font-mono"
+                    style={{ color: "var(--primary)" }}
+                  >
+                    {manualPct.toFixed(1)}%
+                  </span>
+                  <button
+                    onClick={() => onNavigate("scanner")}
+                    className="card-sub px-3 py-1.5 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <ScanSearch className="w-3.5 h-3.5" />
+                    Подробнее
+                  </button>
+                  <button
+                    onClick={onCancelScan}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1"
+                    style={{ background: "var(--danger)", color: "#fff" }}
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    Стоп
+                  </button>
+                </div>
+              </div>
+              <div className="w-full h-2.5 rounded-full overflow-hidden" style={{ background: "var(--surface-2)" }}>
+                <div
+                  className="h-full transition-all duration-150"
+                  style={{ width: `${manualPct}%`, background: "var(--primary)" }}
+                />
+              </div>
+              <div className="text-xs font-mono truncate" style={{ color: "var(--muted)" }}>
+                {scanProgress.current_file}
+              </div>
+            </div>
+          )}
+
+          {usbProgress && (
+            <div
+              className="card-panel p-5 space-y-3"
+              style={{ borderColor: "var(--secondary)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Usb className="w-4 h-4 animate-pulse" style={{ color: "var(--secondary)" }} />
+                  <div>
+                    <div className="font-semibold text-sm flex items-center gap-2">
+                      <span>
+                        Автоскан носителя {usbProgress.root} ({usbProgress.label})
+                      </span>
+                      <span
+                        className="text-[11px] px-2 py-0.5 rounded-full font-bold"
+                        style={{ background: "var(--surface-2)", color: "var(--secondary)" }}
+                      >
+                        {usbProgress.phase || "Сканирование"}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono mt-0.5" style={{ color: "var(--muted)" }}>
+                      {usbProgress.phase === "Индексация файлов"
+                        ? `Индексация носителя: найдено ${usbProgress.total_files.toLocaleString()} файлов...`
+                        : `Проверено: ${usbProgress.scanned_files.toLocaleString()} из ${usbProgress.total_files.toLocaleString()} файлов · ${usbProgress.speed_mb_s.toFixed(1)} MB/s · Угроз: ${usbProgress.threats_found}`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="font-display text-lg font-extrabold font-mono"
+                    style={{ color: "var(--secondary)" }}
+                  >
+                    {usbProgress.percent.toFixed(1)}%
+                  </span>
+                  <button
+                    onClick={() => onNavigate("realtime")}
+                    className="card-sub px-3 py-1.5 text-xs font-semibold"
+                  >
+                    Открыть USB-щит
+                  </button>
+                </div>
+              </div>
+              <div className="w-full h-2.5 rounded-full overflow-hidden" style={{ background: "var(--surface-2)" }}>
+                <div
+                  className="h-full transition-all duration-150"
+                  style={{ width: `${usbProgress.percent}%`, background: "var(--secondary)" }}
+                />
+              </div>
+              <div className="text-xs font-mono truncate" style={{ color: "var(--muted)" }}>
+                {usbProgress.current_file}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Interactive Telemetry Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

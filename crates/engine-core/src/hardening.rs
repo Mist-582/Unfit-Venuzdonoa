@@ -34,6 +34,16 @@ pub struct UsbDriveInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogicalDriveInfo {
+    pub root: String,
+    pub label: String,
+    pub drive_type: String,
+    pub total_gb: f64,
+    pub free_gb: f64,
+    pub is_removable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShredReport {
     pub path: String,
     pub bytes_shredded: u64,
@@ -183,6 +193,75 @@ pub fn list_removable_usb_drives() -> Vec<UsbDriveInfo> {
                     suspicious_files,
                 });
             }
+        }
+    }
+    drives
+}
+
+pub fn list_all_logical_drives() -> Vec<LogicalDriveInfo> {
+    let mut drives = Vec::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+        };
+
+        const DRIVE_REMOVABLE: u32 = 2;
+        const DRIVE_FIXED: u32 = 3;
+        const DRIVE_REMOTE: u32 = 4;
+        const DRIVE_CDROM: u32 = 5;
+
+        let mask = unsafe { GetLogicalDrives() };
+        for idx in 2u32..=25u32 {
+            if (mask & (1u32 << idx)) == 0 {
+                continue;
+            }
+            let letter = (b'A' + idx as u8) as char;
+            let root = format!("{letter}:\\");
+            if !Path::new(&root).exists() {
+                continue;
+            }
+            let wide: Vec<u16> = Path::new(&root)
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            let dtype = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            let (drive_type, is_removable) = match dtype {
+                DRIVE_REMOVABLE => ("USB / Съемный".to_string(), true),
+                DRIVE_FIXED => ("Локальный диск".to_string(), false),
+                DRIVE_CDROM => ("CD/DVD".to_string(), true),
+                DRIVE_REMOTE => ("Сетевой диск".to_string(), false),
+                _ => ("Другой том".to_string(), false),
+            };
+
+            let mut free_avail = 0u64;
+            let mut total_bytes = 0u64;
+            let mut total_free = 0u64;
+            let ok = unsafe {
+                GetDiskFreeSpaceExW(
+                    wide.as_ptr(),
+                    &mut free_avail,
+                    &mut total_bytes,
+                    &mut total_free,
+                )
+            };
+            let (total_gb, free_gb) = if ok != 0 {
+                let div = 1024.0 * 1024.0 * 1024.0;
+                (total_bytes as f64 / div, free_avail as f64 / div)
+            } else {
+                (0.0, 0.0)
+            };
+
+            drives.push(LogicalDriveInfo {
+                label: crate::usb_guard::get_volume_label(&root),
+                root,
+                drive_type,
+                total_gb,
+                free_gb,
+                is_removable,
+            });
         }
     }
     drives
@@ -506,6 +585,118 @@ pub fn set_elevated_autostart(enabled: bool) -> Result<bool> {
     }
 }
 
+#[cfg(windows)]
+fn run_powershell_sta_hidden(script: &str) -> Result<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let wrapped = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {script}"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &wrapped])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(anyhow!(if err.is_empty() {
+            "PowerShell STA dialog returned non-zero status".to_string()
+        } else {
+            err
+        }))
+    }
+}
+
+fn resolve_initial_dir_hint(initial_dir: Option<&str>) -> Option<String> {
+    let raw = initial_dir?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = Path::new(raw);
+    if p.is_dir() {
+        Some(p.to_string_lossy().to_string())
+    } else if p.is_file() {
+        p.parent().map(|d| d.to_string_lossy().to_string())
+    } else {
+        None
+    }
+}
+
+pub fn pick_folder_dialog(initial_dir: Option<&str>) -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        let init_line = resolve_initial_dir_hint(initial_dir)
+            .map(|d| format!("$dlg.InitialDirectory = '{}'", d.replace('\'', "''")))
+            .unwrap_or_default();
+        let script = format!(
+            r#"Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.ValidateNames = $false
+$dlg.CheckFileExists = $false
+$dlg.CheckPathExists = $true
+$dlg.FileName = 'Выбрать эту папку'
+$dlg.Title = 'Выберите папку или диск для проверки'
+{init_line}
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{
+    if (Test-Path -LiteralPath $dlg.FileName -PathType Container) {{
+        Write-Output $dlg.FileName
+    }} else {{
+        Write-Output (Split-Path -Parent $dlg.FileName)
+    }}
+}}
+$owner.Dispose()"#
+        );
+        let out = run_powershell_sta_hidden(&script)?;
+        if out.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(out))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = initial_dir;
+        Ok(None)
+    }
+}
+
+pub fn pick_file_dialog(initial_dir: Option<&str>) -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        let init_line = resolve_initial_dir_hint(initial_dir)
+            .map(|d| format!("$dlg.InitialDirectory = '{}'", d.replace('\'', "''")))
+            .unwrap_or_default();
+        let script = format!(
+            r#"Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Filter = 'Все файлы (*.*)|*.*'
+$dlg.Title = 'Выберите файл для проверки'
+{init_line}
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{
+    Write-Output $dlg.FileName
+}}
+$owner.Dispose()"#
+        );
+        let out = run_powershell_sta_hidden(&script)?;
+        if out.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(out))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = initial_dir;
+        Ok(None)
+    }
+}
+
 pub fn open_windows_security_settings() -> Result<()> {
     #[cfg(windows)]
     {
@@ -639,5 +830,15 @@ mod tests {
         assert_eq!(rep.bytes_shredded, 4096);
         assert_eq!(rep.passes, 3);
         assert!(!tmp.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_list_all_logical_drives_includes_c() {
+        let drives = list_all_logical_drives();
+        assert!(
+            drives.iter().any(|d| d.root.eq_ignore_ascii_case(r"C:\") && d.total_gb > 0.0),
+            "Expected C:\\ logical drive with positive capacity"
+        );
     }
 }
