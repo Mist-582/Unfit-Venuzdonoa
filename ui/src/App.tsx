@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   LayoutDashboard,
   Lock,
   ScanSearch,
   Settings,
-  Shield,
   ShieldAlert,
   Wrench,
 } from "lucide-react";
 import { api } from "./api";
+import { TitleBar } from "./components/TitleBar";
 import type {
   AppOverview,
   EcoConfig,
@@ -26,6 +27,13 @@ import { ScannerView } from "./views/ScannerView";
 import { SettingsView } from "./views/SettingsView";
 import { ShieldsView } from "./views/ShieldsView";
 import { ToolkitView } from "./views/ToolkitView";
+
+const THEMES_ORDER: ThemeId[] = [
+  "venuzdonoa",
+  "delzogade",
+  "cyber-sentinel",
+  "arctic-minimal",
+];
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode }[] = [
   { id: "dashboard", label: "Цитадель", icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -96,6 +104,11 @@ export default function App() {
     };
   }, []);
 
+  const cycleTheme = () => {
+    const idx = THEMES_ORDER.indexOf(theme);
+    setTheme(THEMES_ORDER[(idx + 1) % THEMES_ORDER.length]);
+  };
+
   const handleStartScan = async (
     mode: "quick" | "full" | "custom" | "single_file",
     paths: string[],
@@ -132,7 +145,17 @@ export default function App() {
   const handleQuarantineFinding = async (f: ThreatFinding) => {
     try {
       await api.quarantineTarget(f.file_path, f.threat_name, f.ai_score);
+      await api.dismissRecentThreat(f.file_path);
       showToast(`Файл ${f.file_name} зашифрован и помещен в карантин.`);
+      refreshOverview();
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleDismissThreat = async (filePath: string) => {
+    try {
+      await api.dismissRecentThreat(filePath);
       refreshOverview();
     } catch (e) {
       showToast(String(e));
@@ -178,145 +201,205 @@ export default function App() {
 
   if (!overview) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center space-y-2">
-          <Shield className="w-10 h-10 mx-auto animate-pulse" style={{ color: "var(--primary)" }} />
-          <div className="font-display text-lg">Пробуждение Unfit Venuzdonoa...</div>
+      <div className="h-screen flex flex-col">
+        <TitleBar isAdmin={false} theme={theme} onCycleTheme={cycleTheme} />
+        <div className="flex-1 flex items-center justify-center">
+          <div className="text-center space-y-3">
+            <img
+              src="/icons/logo-128.png"
+              alt="Unfit Venuzdonoa"
+              className="w-20 h-20 mx-auto rounded-2xl animate-pulse"
+            />
+            <div className="font-display text-lg font-bold">
+              Пробуждение Unfit Venuzdonoa...
+            </div>
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row">
-      {/* Sidebar */}
-      <aside
-        className="w-full md:w-64 shrink-0 border-b md:border-b-0 md:border-r p-4 flex flex-col justify-between gap-4"
-        style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-      >
-        <div className="space-y-4">
-          <div className="flex items-center gap-2.5 px-2">
-            <div
-              className="w-9 h-9 rounded-lg flex items-center justify-center"
-              style={{ background: "var(--primary)", color: "#fff" }}
-            >
-              <Shield className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="font-display font-bold text-sm tracking-wide">
-                UNFIT VENUZDONOA
+    <div className="h-screen flex flex-col overflow-hidden">
+      <TitleBar
+        isAdmin={overview.health.is_admin}
+        theme={theme}
+        onCycleTheme={cycleTheme}
+      />
+
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+        {/* Sidebar */}
+        <aside
+          className="w-full md:w-64 shrink-0 border-b md:border-b-0 md:border-r p-4 flex flex-col justify-between gap-4"
+          style={{
+            background: "var(--surface)",
+            backdropFilter: "blur(16px)",
+            borderColor: "var(--border)",
+          }}
+        >
+          <div className="space-y-5">
+            <div className="flex items-center gap-3 px-1.5">
+              <img
+                src="/icons/logo-128.png"
+                alt="Unfit Venuzdonoa"
+                className="w-11 h-11 rounded-xl shrink-0 shadow-lg"
+              />
+              <div className="min-w-0">
+                <div className="font-display font-bold text-xs tracking-wide truncate">
+                  UNFIT VENUZDONOA
+                </div>
+                <div className="text-[11px] truncate" style={{ color: "var(--muted)" }}>
+                  by Mist-582 · v{overview.version}
+                </div>
               </div>
-              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
-                by Mist-582 · v{overview.version}
-              </div>
             </div>
+
+            <nav className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-1 gap-1.5">
+              {NAV_ITEMS.map((item) => {
+                const active = tab === item.id;
+                return (
+                  <motion.button
+                    key={item.id}
+                    whileHover={{ x: 2 }}
+                    whileTap={{ scale: 0.97 }}
+                    onClick={() => setTab(item.id)}
+                    className="relative flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition-colors"
+                    style={{
+                      color: active ? "#ffffff" : "var(--text)",
+                    }}
+                  >
+                    {active && (
+                      <motion.div
+                        layoutId="active-nav-pill"
+                        transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                        className="absolute inset-0 rounded-xl"
+                        style={{
+                          background: "var(--primary)",
+                          boxShadow: `0 6px 20px -6px var(--glow)`,
+                        }}
+                      />
+                    )}
+                    <span className="relative z-10">{item.icon}</span>
+                    <span className="relative z-10">{item.label}</span>
+                  </motion.button>
+                );
+              })}
+            </nav>
           </div>
 
-          <nav className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-1 gap-1.5">
-            {NAV_ITEMS.map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setTab(item.id)}
-                  className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors text-left"
-                  style={{
-                    background: active ? "var(--primary)" : "transparent",
-                    color: active ? "#ffffff" : "var(--text)",
-                  }}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
+          <div className="card-sub p-3 text-[11px] space-y-1.5">
+            <div className="flex justify-between">
+              <span style={{ color: "var(--muted)" }}>Тема</span>
+              <span className="font-mono font-semibold">{theme}</span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: "var(--muted)" }}>RAM Ядра</span>
+              <span className="font-mono font-semibold">
+                {overview.health.app_ram_mb.toFixed(1)} MB
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: "var(--muted)" }}>Статус</span>
+              <span className="font-semibold" style={{ color: "var(--success)" }}>
+                Активен
+              </span>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Content */}
+        <main className="flex-1 min-h-0 p-5 sm:p-6 overflow-y-auto">
+          <AnimatePresence>
+            {toast && (
+              <motion.div
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                className="mb-4 px-4 py-3 rounded-xl text-xs font-semibold flex items-center justify-between"
+                style={{
+                  background: "var(--surface-2)",
+                  border: "1px solid var(--primary)",
+                  boxShadow: `0 10px 25px -10px var(--glow)`,
+                }}
+              >
+                <span>{toast}</span>
+                <button onClick={() => setToast(null)} className="ml-4 underline">
+                  OK
                 </button>
-              );
-            })}
-          </nav>
-        </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-        <div className="card-sub p-3 text-[11px] space-y-1">
-          <div className="flex justify-between">
-            <span style={{ color: "var(--muted)" }}>Тема</span>
-            <span className="font-mono">{theme}</span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: "var(--muted)" }}>RAM Ядра</span>
-            <span className="font-mono">{overview.health.app_ram_mb.toFixed(1)} MB</span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: "var(--muted)" }}>Статус</span>
-            <span style={{ color: "var(--success)" }}>Активен</span>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content */}
-      <main className="flex-1 p-5 sm:p-6 overflow-y-auto">
-        {toast && (
-          <div
-            className="mb-4 px-4 py-3 rounded-lg text-xs font-semibold flex items-center justify-between"
-            style={{
-              background: "var(--surface-2)",
-              border: "1px solid var(--primary)",
-            }}
-          >
-            <span>{toast}</span>
-            <button onClick={() => setToast(null)} className="ml-4 underline">
-              OK
-            </button>
-          </div>
-        )}
-
-        {tab === "dashboard" && (
-          <DashboardView
-            overview={overview}
-            onQuickScan={() => handleStartScan("quick", [], false)}
-            onFullScan={() => handleStartScan("full", [], false)}
-            onToggleRealtime={(next) => handleToggleRealtime(next, overview.auto_quarantine)}
-            onToggleRansomware={handleToggleRansomware}
-            onToggleWebShield={handleToggleWeb}
-            onToggleEco={(next) => handleSaveEco({ ...overview.eco, eco_mode: next })}
-            onNavigate={setTab}
-          />
-        )}
-        {tab === "scanner" && (
-          <ScannerView
-            scanning={scanning}
-            progress={scanProgress}
-            lastSummary={lastSummary}
-            onStartScan={handleStartScan}
-            onCancelScan={() => api.cancelScan()}
-            onRunEicar={handleRunEicar}
-            onQuarantineFile={handleQuarantineFinding}
-          />
-        )}
-        {tab === "realtime" && (
-          <ShieldsView
-            realtimeActive={overview.realtime_active}
-            autoQuarantine={overview.auto_quarantine}
-            onToggleRealtime={handleToggleRealtime}
-            onToggleRansomware={handleToggleRansomware}
-            onScanUsb={(root) => handleStartScan("custom", [root], false)}
-          />
-        )}
-        {tab === "guard" && <GuardView onStatusMessage={showToast} />}
-        {tab === "quarantine" && (
-          <QuarantineView
-            onStatusMessage={showToast}
-            onRefreshOverview={refreshOverview}
-          />
-        )}
-        {tab === "toolkit" && <ToolkitView onStatusMessage={showToast} />}
-        {tab === "settings" && (
-          <SettingsView
-            theme={theme}
-            onChangeTheme={setTheme}
-            overview={overview}
-            onSaveEco={handleSaveEco}
-            onRefreshOverview={refreshOverview}
-            onStatusMessage={showToast}
-          />
-        )}
-      </main>
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={tab}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+            >
+              {tab === "dashboard" && (
+                <DashboardView
+                  overview={overview}
+                  theme={theme}
+                  onQuickScan={() => handleStartScan("quick", [], false)}
+                  onFullScan={() => handleStartScan("full", [], false)}
+                  onToggleRealtime={(next) =>
+                    handleToggleRealtime(next, overview.auto_quarantine)
+                  }
+                  onToggleRansomware={handleToggleRansomware}
+                  onToggleWebShield={handleToggleWeb}
+                  onToggleEco={(next) =>
+                    handleSaveEco({ ...overview.eco, eco_mode: next })
+                  }
+                  onQuarantineThreat={handleQuarantineFinding}
+                  onDismissThreat={handleDismissThreat}
+                  onNavigate={setTab}
+                  onStatusMessage={showToast}
+                />
+              )}
+              {tab === "scanner" && (
+                <ScannerView
+                  scanning={scanning}
+                  progress={scanProgress}
+                  lastSummary={lastSummary}
+                  onStartScan={handleStartScan}
+                  onCancelScan={() => api.cancelScan()}
+                  onRunEicar={handleRunEicar}
+                  onQuarantineFile={handleQuarantineFinding}
+                />
+              )}
+              {tab === "realtime" && (
+                <ShieldsView
+                  realtimeActive={overview.realtime_active}
+                  autoQuarantine={overview.auto_quarantine}
+                  onToggleRealtime={handleToggleRealtime}
+                  onToggleRansomware={handleToggleRansomware}
+                  onScanUsb={(root) => handleStartScan("custom", [root], false)}
+                />
+              )}
+              {tab === "guard" && <GuardView onStatusMessage={showToast} />}
+              {tab === "quarantine" && (
+                <QuarantineView
+                  onStatusMessage={showToast}
+                  onRefreshOverview={refreshOverview}
+                />
+              )}
+              {tab === "toolkit" && <ToolkitView onStatusMessage={showToast} />}
+              {tab === "settings" && (
+                <SettingsView
+                  theme={theme}
+                  onChangeTheme={setTheme}
+                  overview={overview}
+                  onSaveEco={handleSaveEco}
+                  onRefreshOverview={refreshOverview}
+                  onStatusMessage={showToast}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </main>
+      </div>
     </div>
   );
 }

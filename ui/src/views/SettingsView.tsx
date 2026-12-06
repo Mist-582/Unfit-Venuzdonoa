@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Cloud, Download, Palette, RefreshCw, Server, UserCheck } from "lucide-react";
+import { Cloud, Download, Palette, RefreshCw, Server } from "lucide-react";
 import { api } from "../api";
 import type {
   AppOverview,
@@ -319,8 +319,12 @@ export const SettingsView: React.FC<Props> = ({
 
       {/* About Author */}
       <div className="card-panel p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <UserCheck className="w-6 h-6" style={{ color: "var(--primary)" }} />
+        <div className="flex items-center gap-3.5">
+          <img
+            src="/icons/logo-128.png"
+            alt="Unfit Venuzdonoa"
+            className="w-12 h-12 rounded-xl shadow-md"
+          />
           <div>
             <div className="font-display font-bold text-base">
               Unfit Venuzdonoa · Автор: {overview.author_name}

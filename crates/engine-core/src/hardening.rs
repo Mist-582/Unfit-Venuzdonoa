@@ -57,6 +57,15 @@ pub struct SystemHealth {
     pub is_admin: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowsSecurityStatus {
+    pub is_admin: bool,
+    pub registered_antiviruses: Vec<String>,
+    pub defender_realtime_enabled: Option<bool>,
+    pub elevated_autostart_enabled: bool,
+    pub note: String,
+}
+
 pub fn list_autoruns() -> Vec<AutorunEntry> {
     let mut entries = Vec::new();
     #[cfg(windows)]
@@ -298,6 +307,168 @@ fn check_is_admin() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+#[cfg(windows)]
+fn run_powershell_hidden(script: &str) -> Result<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(anyhow!(if err.is_empty() {
+            "PowerShell command returned non-zero status".to_string()
+        } else {
+            err
+        }))
+    }
+}
+
+pub fn get_windows_security_status() -> WindowsSecurityStatus {
+    let is_admin = check_is_admin();
+    #[cfg(windows)]
+    {
+        let av_raw = run_powershell_hidden(
+            "(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | Select-Object -ExpandProperty displayName) -join '|'",
+        )
+        .unwrap_or_default();
+        let registered_antiviruses: Vec<String> = av_raw
+            .split('|')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+
+        let mp_raw = run_powershell_hidden(
+            "(Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled",
+        )
+        .ok();
+        let defender_realtime_enabled = match mp_raw.as_deref() {
+            Some(s) if s.eq_ignore_ascii_case("True") => Some(true),
+            Some(s) if s.eq_ignore_ascii_case("False") => Some(false),
+            _ => None,
+        };
+
+        let elevated_autostart_enabled = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("schtasks")
+                .args(["/Query", "/TN", "UnfitVenuzdonoaGuard"])
+                .creation_flags(0x0800_0000)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+
+        WindowsSecurityStatus {
+            is_admin,
+            registered_antiviruses,
+            defender_realtime_enabled,
+            elevated_autostart_enabled,
+            note: "Официальная регистрация в Центре безопасности Windows (WSC) требует драйвера с подписью Microsoft MVI/ELAM. Вы можете добавить исключения Defender, включить автозапуск с правами Администратора или открыть настройки Безопасности Windows.".into(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        WindowsSecurityStatus {
+            is_admin,
+            registered_antiviruses: vec![],
+            defender_realtime_enabled: None,
+            elevated_autostart_enabled: false,
+            note: "Windows Security Center integration is Windows-only.".into(),
+        }
+    }
+}
+
+pub fn add_defender_exclusions() -> Result<String> {
+    #[cfg(windows)]
+    {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        let data_dir = threat_db::app_data_dir().to_string_lossy().to_string();
+        let mut paths = Vec::new();
+        if !exe_dir.is_empty() {
+            paths.push(format!("'{}'", exe_dir.replace('\'', "''")));
+        }
+        paths.push(format!("'{}'", data_dir.replace('\'', "''")));
+        let cmd = format!("Add-MpPreference -ExclusionPath {}", paths.join(","));
+        run_powershell_hidden(&cmd)?;
+        Ok(format!(
+            "Исключения Windows Defender добавлены для Unfit Venuzdonoa ({data_dir})."
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(anyhow!("Windows Defender exclusions only supported on Windows"))
+    }
+}
+
+pub fn set_elevated_autostart(enabled: bool) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if enabled {
+            let exe = std::env::current_exe()?
+                .to_string_lossy()
+                .to_string();
+            let tr = format!("\"{exe}\"");
+            let out = std::process::Command::new("schtasks")
+                .args([
+                    "/Create",
+                    "/TN",
+                    "UnfitVenuzdonoaGuard",
+                    "/SC",
+                    "ONLOGON",
+                    "/RL",
+                    "HIGHEST",
+                    "/F",
+                    "/TR",
+                    &tr,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(anyhow!("Не удалось создать задачу автозапуска: {err}"));
+            }
+            Ok(true)
+        } else {
+            let _ = std::process::Command::new("schtasks")
+                .args(["/Delete", "/TN", "UnfitVenuzdonoaGuard", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            Ok(false)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err(anyhow!("Task Scheduler integration only supported on Windows"))
+    }
+}
+
+pub fn open_windows_security_settings() -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", "windowsdefender://threatsettings"])
+            .creation_flags(0x0800_0000)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(anyhow!("Windows Security settings only supported on Windows"))
     }
 }
 

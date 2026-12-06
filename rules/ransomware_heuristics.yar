@@ -18,7 +18,7 @@ rule Ransomware_Generic_Note_Indicators
 {
     meta:
         author = "Unfit Venuzdonoa"
-        description = "Detects common extortion note patterns"
+        description = "Detects common extortion note patterns in text/note files"
         severity = "high"
     strings:
         $n1 = "All your files have been encrypted" nocase
@@ -27,5 +27,5 @@ rule Ransomware_Generic_Note_Indicators
         $n4 = "bitcoin" nocase
         $n5 = "decryption key" nocase
     condition:
-        $n1 or (2 of ($n2, $n3, $n4, $n5))
+        filesize < 65536 and uint16(0) != 0x5A4D and uint32(0) != 0x04034B50 and ($n1 or ($n2 and ($n3 or $n4 or $n5)))
 }

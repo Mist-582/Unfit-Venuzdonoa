@@ -1,8 +1,9 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
   Cpu,
   Database,
+  ExternalLink,
   Flame,
   Globe,
   HardDrive,
@@ -12,32 +13,97 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  X,
   Zap,
 } from "lucide-react";
-import { VenuzdonoaCrest } from "../components/VenuzdonoaCrest";
-import type { AppOverview, NavTab } from "../types";
+import { api } from "../api";
+import { AnimatedSwitch } from "../components/AnimatedSwitch";
+import { InteractiveTile } from "../components/InteractiveTile";
+import { VenuzdonoaCore3D } from "../components/VenuzdonoaCore3D";
+import type {
+  AppOverview,
+  NavTab,
+  ThemeId,
+  ThreatFinding,
+  WindowsSecurityStatus,
+} from "../types";
 
 interface Props {
   overview: AppOverview;
+  theme: ThemeId;
   onQuickScan: () => void;
   onFullScan: () => void;
   onToggleRealtime: (next: boolean) => void;
   onToggleRansomware: (next: boolean) => void;
   onToggleWebShield: (next: boolean) => void;
   onToggleEco: (next: boolean) => void;
+  onQuarantineThreat: (finding: ThreatFinding) => void;
+  onDismissThreat: (filePath: string) => void;
   onNavigate: (tab: NavTab) => void;
+  onStatusMessage: (msg: string) => void;
 }
 
 export const DashboardView: React.FC<Props> = ({
   overview,
+  theme,
   onQuickScan,
   onFullScan,
   onToggleRealtime,
   onToggleRansomware,
   onToggleWebShield,
   onToggleEco,
+  onQuarantineThreat,
+  onDismissThreat,
   onNavigate,
+  onStatusMessage,
 }) => {
+  const [winSec, setWinSec] = useState<WindowsSecurityStatus | null>(null);
+
+  const loadWinSec = async () => {
+    try {
+      setWinSec(await api.getWindowsSecurity());
+    } catch {
+      // ignore on non-tauri preview
+    }
+  };
+
+  useEffect(() => {
+    loadWinSec();
+  }, []);
+
+  const handleAddExclusions = async () => {
+    try {
+      const msg = await api.configureDefenderExclusions();
+      onStatusMessage(msg);
+      loadWinSec();
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
+
+  const handleToggleAutostart = async () => {
+    if (!winSec) return;
+    try {
+      const next = await api.toggleElevatedAutostart(!winSec.elevated_autostart_enabled);
+      onStatusMessage(
+        next
+          ? "Автозапуск с правами Администратора включен (Task Scheduler)."
+          : "Автозапуск удален из планировщика."
+      );
+      loadWinSec();
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
+
+  const handleOpenWinSec = async () => {
+    try {
+      await api.openWindowsSecurity();
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
+
   const threatsCount = overview.recent_threats.length;
   const totalSigs =
     overview.db_stats.sha256_count +
@@ -47,157 +113,248 @@ export const DashboardView: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
-      {/* Hero Banner */}
-      <div className="card-panel p-6 flex flex-col lg:flex-row items-center justify-between gap-6">
-        <div className="flex flex-col sm:flex-row items-center gap-6">
-          <VenuzdonoaCrest
-            active={overview.realtime_active || overview.ransomware_active}
-            threatCount={threatsCount}
-            size={148}
-          />
-          <div>
-            <div className="flex items-center gap-2 text-xs uppercase tracking-widest font-semibold" style={{ color: "var(--primary)" }}>
-              <Flame className="w-4 h-4" />
-              Unfit Venuzdonoa Citadel v{overview.version}
-            </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold mt-1">
-              {threatsCount > 0
-                ? `Обнаружено угроз: ${threatsCount}`
-                : overview.realtime_active
-                ? "Цитадель под абсолютной защитой"
-                : "Ядро готово к бою"}
-            </h1>
-            <p className="text-sm mt-1.5 max-w-xl" style={{ color: "var(--muted)" }}>
-              Сверхбыстрый движок на Rust + x86_64 Assembly + AVX2 SIMD.{" "}
-              {overview.eco.eco_mode
-                ? `Eco-Core активен (${overview.eco.max_threads} потока) — минимальная нагрузка на слабые ПК.`
-                : "Максимальная производительность всех ядер."}
-            </p>
-            <div className="flex flex-wrap gap-3 mt-4">
-              <button
-                onClick={onQuickScan}
-                className="px-4 py-2.5 rounded-lg font-semibold text-sm flex items-center gap-2 transition-colors"
+      {/* 3D Hero Citadel Command */}
+      <div className="card-panel p-6 relative overflow-hidden">
+        <div className="flex flex-col xl:flex-row items-center justify-between gap-6">
+          <div className="flex flex-col md:flex-row items-center gap-6">
+            <VenuzdonoaCore3D
+              active={overview.realtime_active || overview.ransomware_active}
+              threatCount={threatsCount}
+              theme={theme}
+              size={208}
+            />
+
+            <div className="text-center md:text-left">
+              <div
+                className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] uppercase tracking-widest font-bold"
                 style={{
-                  background: "var(--primary)",
-                  color: "#ffffff",
-                  boxShadow: `0 0 20px var(--glow)`,
+                  background: "var(--surface-2)",
+                  color: threatsCount > 0 ? "var(--danger)" : "var(--primary)",
+                  border: "1px solid var(--border)",
                 }}
               >
-                <Play className="w-4 h-4" />
-                Быстрая проверка
-              </button>
-              <button
-                onClick={onFullScan}
-                className="px-4 py-2.5 rounded-lg font-semibold text-sm flex items-center gap-2 card-sub hover:opacity-90"
-              >
-                <HardDrive className="w-4 h-4" />
-                Полная проверка
-              </button>
-              <button
-                onClick={() => onNavigate("scanner")}
-                className="px-4 py-2.5 rounded-lg font-semibold text-sm flex items-center gap-2 card-sub hover:opacity-90"
-              >
-                <Sparkles className="w-4 h-4" />
-                ИИ / Выборочно
-              </button>
+                <Flame className="w-3.5 h-3.5" />
+                Unfit Venuzdonoa Citadel · v{overview.version}
+              </div>
+
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold mt-2.5">
+                {threatsCount > 0
+                  ? `Обнаружено угроз: ${threatsCount}`
+                  : overview.realtime_active
+                  ? "Цитадель под абсолютной защитой"
+                  : "Ядро готово к бою"}
+              </h1>
+
+              <p className="text-sm mt-2 max-w-xl leading-relaxed" style={{ color: "var(--muted)" }}>
+                Движок на Rust + x86_64 Assembly + AVX2 SIMD.{" "}
+                {overview.eco.eco_mode
+                  ? `Eco-Core ограничивает поток нагрузки (${overview.eco.max_threads} потока) — бережет ресурсы ПК.`
+                  : "Turbo-режим использует все логические ядра."}
+              </p>
+
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 mt-5">
+                <button
+                  onClick={onQuickScan}
+                  className="btn-cta px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2"
+                  style={{
+                    background: "var(--primary)",
+                    color: "#ffffff",
+                    boxShadow: `0 8px 26px -6px var(--glow)`,
+                  }}
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  Быстрая проверка
+                </button>
+                <button
+                  onClick={onFullScan}
+                  className="btn-cta px-4 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-2 card-sub"
+                >
+                  <HardDrive className="w-4 h-4" />
+                  Полная проверка
+                </button>
+                <button
+                  onClick={() => onNavigate("scanner")}
+                  className="btn-cta px-4 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-2 card-sub"
+                >
+                  <Sparkles className="w-4 h-4" style={{ color: "var(--secondary)" }} />
+                  ИИ / Выборочно
+                </button>
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Hardware / License Badge */}
-        <div className="card-sub p-4 w-full lg:w-72 space-y-2.5 text-xs">
-          <div className="flex items-center justify-between">
-            <span style={{ color: "var(--muted)" }}>Движок ASM/SIMD</span>
-            <span className="font-mono font-semibold" style={{ color: "var(--success)" }}>
-              {overview.health.cpu_caps.avx2 ? "AVX2 + ASM" : "SSE / Scalar"}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span style={{ color: "var(--muted)" }}>Потребление RAM</span>
-            <span className="font-mono font-semibold">
-              {overview.health.app_ram_mb.toFixed(1)} MB
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span style={{ color: "var(--muted)" }}>База угроз</span>
-            <span className="font-mono font-semibold">
-              {totalSigs.toLocaleString()} IOC
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span style={{ color: "var(--muted)" }}>YARA модулей</span>
-            <span className="font-mono font-semibold">
-              {overview.yara_rule_files}
-            </span>
-          </div>
-          <div className="flex items-center justify-between pt-1 border-t" style={{ borderColor: "var(--border)" }}>
-            <span style={{ color: "var(--muted)" }}>Статус ядра</span>
-            <span className="font-semibold" style={{ color: "var(--success)" }}>
-              Активно (MIT)
-            </span>
+          {/* Hardware Telemetry Glass Card */}
+          <div className="card-sub p-4 w-full xl:w-76 space-y-2.5 text-xs shrink-0">
+            <div className="flex items-center justify-between">
+              <span style={{ color: "var(--muted)" }}>Движок ASM/SIMD</span>
+              <span className="font-mono font-bold" style={{ color: "var(--success)" }}>
+                {overview.health.cpu_caps.avx2 ? "AVX2 + ASM" : "SSE / Scalar"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span style={{ color: "var(--muted)" }}>Потребление RAM</span>
+              <span className="font-mono font-bold">
+                {overview.health.app_ram_mb.toFixed(1)} MB
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span style={{ color: "var(--muted)" }}>База угроз</span>
+              <span className="font-mono font-bold">
+                {totalSigs.toLocaleString()} IOC
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span style={{ color: "var(--muted)" }}>YARA модулей</span>
+              <span className="font-mono font-bold">{overview.yara_rule_files}</span>
+            </div>
+            <div
+              className="flex items-center justify-between pt-2 border-t"
+              style={{ borderColor: "var(--border)" }}
+            >
+              <span style={{ color: "var(--muted)" }}>Привилегии</span>
+              <span
+                className="font-bold"
+                style={{ color: overview.health.is_admin ? "var(--success)" : "var(--warning)" }}
+              >
+                {overview.health.is_admin ? "Администратор (UAC)" : "Обычный режим"}
+              </span>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Telemetry Row */}
+      {/* Interactive Telemetry Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard
           icon={<Cpu className="w-5 h-5" />}
           label="Процессор"
           value={overview.health.cpu_caps.avx2 ? "AVX2 Активен" : "x86_64"}
-          sub={`${overview.health.cpu_caps.logical_cores} потоков · ${overview.eco.eco_mode ? "Eco-Core" : "Turbo"}`}
+          sub={`${overview.health.cpu_caps.logical_cores} потоков · ${
+            overview.eco.eco_mode ? "Eco-Core" : "Turbo"
+          }`}
+          onClick={() => onNavigate("toolkit")}
         />
         <StatCard
           icon={<Database className="w-5 h-5" />}
           label="Сигнатуры и IOC"
           value={totalSigs.toLocaleString()}
           sub={`${overview.db_stats.sha256_count} хешей · ${overview.db_stats.ip_count} C2 IP`}
+          onClick={() => onNavigate("settings")}
         />
         <StatCard
           icon={<Lock className="w-5 h-5" />}
           label="Карантин AES-256"
           value={String(overview.quarantine_count)}
           sub="Изолированных угроз (.uvq)"
+          onClick={() => onNavigate("quarantine")}
         />
         <StatCard
           icon={<Activity className="w-5 h-5" />}
           label="Системная RAM"
           value={`${overview.health.used_ram_mb} / ${overview.health.total_ram_mb} MB`}
-          sub={`${overview.health.process_count} процессов в сети`}
+          sub={`${overview.health.process_count} процессов в системе`}
+          onClick={() => onNavigate("guard")}
         />
       </div>
 
-      {/* Protection Matrix */}
+      {/* Interactive Protection Matrix */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <ToggleModuleCard
           icon={<ShieldCheck className="w-5 h-5" />}
           title="Real-Time Щит"
-          desc="Мгновенная проверка создаваемых файлов в Downloads/Desktop/Temp"
+          desc="Проверка создаваемых файлов на лету в Downloads / Desktop / Temp"
           active={overview.realtime_active}
           onToggle={() => onToggleRealtime(!overview.realtime_active)}
         />
         <ToggleModuleCard
           icon={<ShieldAlert className="w-5 h-5" />}
           title="Ransomware Canary"
-          desc="Приманки против шифровальщиков и защита от массовой перезаписи"
+          desc="Скрытые приманки от шифровальщиков в пользовательских папках"
           active={overview.ransomware_active}
           onToggle={() => onToggleRansomware(!overview.ransomware_active)}
         />
         <ToggleModuleCard
           icon={<Globe className="w-5 h-5" />}
           title="Web Shield (Hosts)"
-          desc={`Блокировка фишинга и C2 доменов (${overview.web_shield.blocked_domains_count} правил)`}
+          desc={`Блокировка фишинга и C2 (${overview.web_shield.blocked_domains_count} доменов)`}
           active={overview.web_shield.enabled}
           onToggle={() => onToggleWebShield(!overview.web_shield.enabled)}
         />
         <ToggleModuleCard
           icon={<Zap className="w-5 h-5" />}
           title="Eco-Core (Слабый ПК)"
-          desc="Ограничивает потоки и память, сохраняя отзывчивость системы"
+          desc="Снижает нагрузку на CPU и память при фоновом сканировании"
           active={overview.eco.eco_mode}
           onToggle={() => onToggleEco(!overview.eco.eco_mode)}
         />
       </div>
+
+      {/* Windows Security & Privileges Integration */}
+      <InteractiveTile className="p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 font-bold text-sm">
+              <ShieldCheck className="w-4 h-4" style={{ color: "var(--primary)" }} />
+              Интеграция с Windows и права защиты
+            </div>
+            <div className="text-xs" style={{ color: "var(--muted)" }}>
+              Активные АВ в системе:{" "}
+              <span className="font-semibold" style={{ color: "var(--text)" }}>
+                {winSec?.registered_antiviruses.length
+                  ? winSec.registered_antiviruses.join(", ")
+                  : "Определяется..."}
+              </span>
+              {winSec?.defender_realtime_enabled !== null &&
+                winSec?.defender_realtime_enabled !== undefined && (
+                  <>
+                    {" "}
+                    · Defender Real-Time:{" "}
+                    <span
+                      className="font-semibold"
+                      style={{
+                        color: winSec.defender_realtime_enabled
+                          ? "var(--warning)"
+                          : "var(--success)",
+                      }}
+                    >
+                      {winSec.defender_realtime_enabled ? "Включен" : "Отключен"}
+                    </span>
+                  </>
+                )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={handleAddExclusions}
+              className="btn-cta card-sub px-3 py-2 text-xs font-semibold"
+            >
+              Исключения Defender
+            </button>
+            <button
+              onClick={handleToggleAutostart}
+              className="btn-cta card-sub px-3 py-2 text-xs font-semibold"
+              style={{
+                borderColor: winSec?.elevated_autostart_enabled
+                  ? "var(--success)"
+                  : undefined,
+              }}
+            >
+              {winSec?.elevated_autostart_enabled
+                ? "Автозапуск Admin: ON"
+                : "Автозапуск Admin: OFF"}
+            </button>
+            <button
+              onClick={handleOpenWinSec}
+              className="btn-cta px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5"
+              style={{ background: "var(--secondary)", color: "#fff" }}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Безопасность Windows
+            </button>
+          </div>
+        </div>
+      </InteractiveTile>
 
       {/* Recent Threats */}
       <div className="card-panel p-5">
@@ -208,43 +365,63 @@ export const DashboardView: React.FC<Props> = ({
           </h2>
           <button
             onClick={() => onNavigate("quarantine")}
-            className="text-xs font-medium hover:underline"
+            className="text-xs font-semibold hover:underline"
             style={{ color: "var(--primary)" }}
           >
             Открыть карантин →
           </button>
         </div>
         {overview.recent_threats.length === 0 ? (
-          <p className="text-sm py-4" style={{ color: "var(--muted)" }}>
+          <p className="text-sm py-3" style={{ color: "var(--muted)" }}>
             Угроз не зафиксировано. Запустите быструю проверку или EICAR-тест во вкладке «Сканер».
           </p>
         ) : (
-          <div className="space-y-2 max-h-60 overflow-y-auto">
-            {overview.recent_threats.slice(0, 8).map((t, i) => (
+          <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+            {overview.recent_threats.slice(0, 10).map((t, i) => (
               <div
                 key={`${t.sha256}-${i}`}
                 className="card-sub px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
               >
-                <div>
-                  <span className="font-semibold" style={{ color: "var(--danger)" }}>
-                    {t.threat_name}
-                  </span>{" "}
-                  <span className="font-mono" style={{ color: "var(--muted)" }}>
-                    ({t.detection_engine} · AI {t.ai_score.toFixed(0)}%)
-                  </span>
-                  <div className="font-mono truncate max-w-xl" style={{ color: "var(--muted)" }}>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold" style={{ color: "var(--danger)" }}>
+                      {t.threat_name}
+                    </span>
+                    <span className="font-mono" style={{ color: "var(--muted)" }}>
+                      ({t.detection_engine} · AI {t.ai_score.toFixed(0)}%)
+                    </span>
+                  </div>
+                  <div className="font-mono truncate max-w-2xl mt-0.5" style={{ color: "var(--muted)" }}>
                     {t.file_path}
                   </div>
                 </div>
-                <span
-                  className="px-2 py-0.5 rounded font-semibold self-start sm:self-center"
-                  style={{
-                    background: t.auto_quarantined ? "var(--success)" : "var(--danger)",
-                    color: "#000",
-                  }}
-                >
-                  {t.auto_quarantined ? "QUARANTINED" : t.verdict.toUpperCase()}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!t.auto_quarantined ? (
+                    <button
+                      onClick={() => onQuarantineThreat(t)}
+                      className="btn-cta px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1"
+                      style={{ background: "var(--primary)", color: "#fff" }}
+                    >
+                      <Lock className="w-3 h-3" />
+                      В карантин
+                    </button>
+                  ) : (
+                    <span
+                      className="px-2 py-0.5 rounded font-bold"
+                      style={{ background: "var(--success)", color: "#000" }}
+                    >
+                      QUARANTINED
+                    </span>
+                  )}
+                  <button
+                    onClick={() => onDismissThreat(t.file_path)}
+                    title="Скрыть уведомление"
+                    className="p-1 rounded-lg hover:bg-white/10"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -259,24 +436,27 @@ const StatCard: React.FC<{
   label: string;
   value: string;
   sub: string;
-}> = ({ icon, label, value, sub }) => (
-  <div className="card-panel p-4 flex items-start gap-3">
-    <div
-      className="p-2.5 rounded-lg"
-      style={{ background: "var(--surface-2)", color: "var(--primary)" }}
-    >
-      {icon}
-    </div>
-    <div className="min-w-0">
-      <div className="text-xs" style={{ color: "var(--muted)" }}>
-        {label}
+  onClick?: () => void;
+}> = ({ icon, label, value, sub, onClick }) => (
+  <InteractiveTile onClick={onClick} className="p-4">
+    <div className="flex items-start gap-3">
+      <div
+        className="p-2.5 rounded-xl shrink-0"
+        style={{ background: "var(--surface-2)", color: "var(--primary)" }}
+      >
+        {icon}
       </div>
-      <div className="font-bold text-base truncate mt-0.5">{value}</div>
-      <div className="text-xs truncate mt-0.5" style={{ color: "var(--muted)" }}>
-        {sub}
+      <div className="min-w-0">
+        <div className="text-xs font-medium" style={{ color: "var(--muted)" }}>
+          {label}
+        </div>
+        <div className="font-display font-bold text-base truncate mt-0.5">{value}</div>
+        <div className="text-xs truncate mt-0.5" style={{ color: "var(--muted)" }}>
+          {sub}
+        </div>
       </div>
     </div>
-  </div>
+  </InteractiveTile>
 );
 
 const ToggleModuleCard: React.FC<{
@@ -286,26 +466,18 @@ const ToggleModuleCard: React.FC<{
   active: boolean;
   onToggle: () => void;
 }> = ({ icon, title, desc, active, onToggle }) => (
-  <div className="card-panel p-4 flex flex-col justify-between gap-3">
-    <div className="flex items-start justify-between gap-2">
-      <div className="flex items-center gap-2.5">
-        <span style={{ color: active ? "var(--primary)" : "var(--muted)" }}>{icon}</span>
-        <h3 className="font-semibold text-sm">{title}</h3>
+  <InteractiveTile activeHighlight={active} onClick={onToggle} className="p-4">
+    <div className="flex flex-col justify-between gap-3 h-full">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span style={{ color: active ? "var(--primary)" : "var(--muted)" }}>{icon}</span>
+          <h3 className="font-bold text-sm">{title}</h3>
+        </div>
+        <AnimatedSwitch checked={active} onChange={onToggle} label={title} />
       </div>
-      <button
-        onClick={onToggle}
-        className="px-2.5 py-1 rounded-full text-xs font-bold transition-colors"
-        style={{
-          background: active ? "var(--primary)" : "var(--surface-2)",
-          color: active ? "#ffffff" : "var(--muted)",
-          border: `1px solid ${active ? "var(--primary)" : "var(--border)"}`,
-        }}
-      >
-        {active ? "ON" : "OFF"}
-      </button>
+      <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
+        {desc}
+      </p>
     </div>
-    <p className="text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
-      {desc}
-    </p>
-  </div>
+  </InteractiveTile>
 );

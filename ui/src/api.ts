@@ -19,6 +19,7 @@ import type {
   UpdateCheckResult,
   UsbDriveInfo,
   WebShieldStatus,
+  WindowsSecurityStatus,
 } from "./types";
 
 export const api = {
@@ -115,6 +116,16 @@ export const api = {
     invoke<UpdateCheckResult>("check_updates", {
       customServerUrl: customServerUrl || null,
     }),
+
+  dismissRecentThreat: (filePath: string) =>
+    invoke<void>("dismiss_recent_threat", { filePath }),
+  getWindowsSecurity: () =>
+    invoke<WindowsSecurityStatus>("get_windows_security"),
+  configureDefenderExclusions: () =>
+    invoke<string>("configure_defender_exclusions"),
+  toggleElevatedAutostart: (enabled: boolean) =>
+    invoke<boolean>("toggle_elevated_autostart", { enabled }),
+  openWindowsSecurity: () => invoke<void>("open_windows_security"),
 
   runAsmBenchmark: () =>
     invoke<{

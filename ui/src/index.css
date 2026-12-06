@@ -2,27 +2,36 @@
 
 :root,
 [data-theme="venuzdonoa"] {
-  --bg: #07050a;
-  --surface: #110c18;
-  --surface-2: #191224;
-  --border: #2d1c3e;
-  --text: #f3effa;
-  --muted: #9e8fb8;
+  --bg: #060409;
+  --bg-accent-1: rgba(225, 29, 72, 0.14);
+  --bg-accent-2: rgba(139, 92, 246, 0.12);
+  --surface: rgba(17, 12, 26, 0.78);
+  --surface-solid: #110c1a;
+  --surface-2: rgba(29, 20, 44, 0.76);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(225, 29, 72, 0.45);
+  --text: #f5f2fc;
+  --muted: #9f92ba;
   --primary: #e11d48;
   --primary-hover: #f43f5e;
   --secondary: #8b5cf6;
   --success: #10b981;
   --warning: #f59e0b;
   --danger: #ef4444;
-  --glow: rgba(225, 29, 72, 0.35);
-  --font-display: "Cinzel", Georgia, serif;
+  --glow: rgba(225, 29, 72, 0.42);
+  --spotlight: rgba(244, 63, 94, 0.14);
+  --font-display: "Unbounded", "Manrope", system-ui, sans-serif;
 }
 
 [data-theme="delzogade"] {
-  --bg: #070b14;
-  --surface: #0e1628;
-  --surface-2: #16223b;
-  --border: #253659;
+  --bg: #060a14;
+  --bg-accent-1: rgba(245, 158, 11, 0.13);
+  --bg-accent-2: rgba(56, 189, 248, 0.11);
+  --surface: rgba(14, 22, 40, 0.8);
+  --surface-solid: #0e1628;
+  --surface-2: rgba(24, 37, 65, 0.78);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(245, 158, 11, 0.45);
   --text: #f1f5f9;
   --muted: #94a3b8;
   --primary: #f59e0b;
@@ -31,32 +40,42 @@
   --success: #22c55e;
   --warning: #fb923c;
   --danger: #f43f5e;
-  --glow: rgba(245, 158, 11, 0.3);
-  --font-display: "Cinzel", Georgia, serif;
+  --glow: rgba(245, 158, 11, 0.36);
+  --spotlight: rgba(251, 191, 36, 0.13);
+  --font-display: "Unbounded", "Manrope", system-ui, sans-serif;
 }
 
 [data-theme="cyber-sentinel"] {
-  --bg: #030604;
-  --surface: #09120c;
-  --surface-2: #0f1d14;
-  --border: #173522;
-  --text: #e2f5e8;
-  --muted: #7eb28e;
-  --primary: #00ff41;
-  --primary-hover: #38ff6b;
+  --bg: #020503;
+  --bg-accent-1: rgba(0, 255, 65, 0.10);
+  --bg-accent-2: rgba(6, 182, 212, 0.10);
+  --surface: rgba(8, 18, 12, 0.84);
+  --surface-solid: #08120c;
+  --surface-2: rgba(15, 31, 21, 0.82);
+  --border: rgba(0, 255, 65, 0.15);
+  --border-strong: rgba(0, 255, 65, 0.5);
+  --text: #e6f8ec;
+  --muted: #7cb68d;
+  --primary: #00d936;
+  --primary-hover: #14ff52;
   --secondary: #06b6d4;
   --success: #00ff41;
   --warning: #facc15;
   --danger: #ff3333;
-  --glow: rgba(0, 255, 65, 0.25);
-  --font-display: "Fira Code", monospace;
+  --glow: rgba(0, 255, 65, 0.32);
+  --spotlight: rgba(0, 255, 65, 0.12);
+  --font-display: "JetBrains Mono", monospace;
 }
 
 [data-theme="arctic-minimal"] {
-  --bg: #f4f7fb;
-  --surface: #ffffff;
-  --surface-2: #eef2f8;
-  --border: #d5deec;
+  --bg: #eef2f9;
+  --bg-accent-1: rgba(67, 56, 202, 0.08);
+  --bg-accent-2: rgba(2, 132, 199, 0.08);
+  --surface: rgba(255, 255, 255, 0.88);
+  --surface-solid: #ffffff;
+  --surface-2: rgba(236, 241, 250, 0.92);
+  --border: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(67, 56, 202, 0.4);
   --text: #0f172a;
   --muted: #475569;
   --primary: #4338ca;
@@ -65,73 +84,108 @@
   --success: #059669;
   --warning: #d97706;
   --danger: #dc2626;
-  --glow: rgba(67, 56, 202, 0.18);
-  --font-display: "Fira Sans", system-ui, sans-serif;
+  --glow: rgba(67, 56, 202, 0.24);
+  --spotlight: rgba(67, 56, 202, 0.09);
+  --font-display: "Unbounded", "Manrope", system-ui, sans-serif;
 }
 
 * {
   box-sizing: border-box;
 }
 
-body {
+html,
+body,
+#root {
+  height: 100%;
   margin: 0;
-  background: var(--bg);
+}
+
+body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(62% 52% at 18% 8%, var(--bg-accent-1), transparent 70%),
+    radial-gradient(50% 48% at 88% 88%, var(--bg-accent-2), transparent 72%);
+  background-attachment: fixed;
   color: var(--text);
-  font-family: "Fira Sans", system-ui, -apple-system, sans-serif;
+  font-family: "Manrope", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+  overflow: hidden;
 }
 
 .font-display {
   font-family: var(--font-display);
+  letter-spacing: -0.02em;
 }
 
 .font-mono {
-  font-family: "Fira Code", ui-monospace, monospace;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
 }
 
 .card-panel {
   background: var(--surface);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 32px -12px rgba(0, 0, 0, 0.45);
 }
 
 .card-sub {
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
-@keyframes spinSlow {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+/* Glossy CTA Button Sweep */
+.btn-cta {
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, filter 0.2s ease;
 }
 
-@keyframes spinReverse {
-  from {
-    transform: rotate(360deg);
-  }
-  to {
-    transform: rotate(0deg);
-  }
+.btn-cta::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 20%, rgba(255, 255, 255, 0.24) 50%, transparent 80%);
+  transform: translateX(-120%);
+  transition: transform 0.55s ease;
+  pointer-events: none;
 }
 
-.magic-ring-cw {
-  animation: spinSlow 28s linear infinite;
+.btn-cta:hover::after {
+  transform: translateX(120%);
 }
 
-.magic-ring-ccw {
-  animation: spinReverse 18s linear infinite;
+.btn-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .magic-ring-cw,
-  .magic-ring-ccw {
-    animation: none !important;
-  }
+.btn-cta:active {
+  transform: scale(0.965);
+}
+
+/* Custom Sleek Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--primary);
 }
 
 button {

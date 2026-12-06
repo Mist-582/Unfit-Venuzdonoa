@@ -10,9 +10,12 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
+    "@types/three": "^0.187.0",
+    "framer-motion": "^15.0.1",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",

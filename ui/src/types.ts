@@ -34,6 +34,14 @@ export interface SystemHealth {
   is_admin: boolean;
 }
 
+export interface WindowsSecurityStatus {
+  is_admin: boolean;
+  registered_antiviruses: string[];
+  defender_realtime_enabled?: boolean | null;
+  elevated_autostart_enabled: boolean;
+  note: string;
+}
+
 export interface DbStats {
   sha256_count: number;
   md5_count: number;

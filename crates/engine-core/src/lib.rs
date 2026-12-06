@@ -71,6 +71,12 @@ impl AntivirusEngine {
         }
     }
 
+    pub fn dismiss_threat(&self, file_path: &str) {
+        if let Ok(mut list) = self.recent_threats.write() {
+            list.retain(|t| t.file_path != file_path);
+        }
+    }
+
     pub fn run_scan<F>(
         &self,
         mode: ScanMode,

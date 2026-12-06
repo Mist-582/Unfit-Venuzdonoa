@@ -333,6 +333,17 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         ai_score = ai_score.min(18.0);
     }
 
+    // Compressed binary/cache blobs (non-PE, non-ELF, non-script) without XOR or masquerade
+    if features[6] == 0.0
+        && features[17] == 0.0
+        && !is_script
+        && features[3] == 0.0
+        && features[4] == 0.0
+    {
+        ai_score = ai_score.min(22.0);
+        reasons.retain(|r| !r.contains("High Shannon entropy"));
+    }
+
     let verdict = if ai_score >= 72.0 {
         ThreatVerdict::Malicious
     } else if ai_score >= 42.0 {
@@ -380,5 +391,16 @@ mod tests {
         let rep = analyze_with_ai(Path::new("README.txt"), readme);
         assert_eq!(rep.verdict, ThreatVerdict::Clean);
         assert!(rep.ai_score < 25.0);
+    }
+
+    #[test]
+    fn test_ai_compressed_temp_blob_is_clean() {
+        let blob: Vec<u8> = (0..8192).map(|i| ((i * 131 + 17) & 0xFF) as u8).collect();
+        let rep = analyze_with_ai(
+            Path::new("C:\\Users\\test\\AppData\\Local\\Temp\\msedgeedge_BITS_16052\\payload.bin"),
+            &blob,
+        );
+        assert_eq!(rep.verdict, ThreatVerdict::Clean);
+        assert!(rep.ai_score <= 22.0);
     }
 }

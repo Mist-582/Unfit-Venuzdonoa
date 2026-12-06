@@ -1,5 +1,6 @@
 use engine_core::hardening::{
     self, AutorunEntry, CleanerReport, ShredReport, SystemHealth, UsbDriveInfo,
+    WindowsSecurityStatus,
 };
 use engine_core::network_shield::{self, NetworkConnectionEntry, WebShieldStatus};
 use engine_core::process_guard::{self, ProcessEntry};
@@ -452,6 +453,31 @@ async fn check_updates(custom_server_url: Option<String>) -> Result<UpdateCheckR
 }
 
 #[tauri::command]
+fn dismiss_recent_threat(state: State<'_, AppState>, file_path: String) {
+    state.engine.dismiss_threat(&file_path);
+}
+
+#[tauri::command]
+fn get_windows_security() -> WindowsSecurityStatus {
+    hardening::get_windows_security_status()
+}
+
+#[tauri::command]
+fn configure_defender_exclusions() -> Result<String, String> {
+    hardening::add_defender_exclusions().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_elevated_autostart(enabled: bool) -> Result<bool, String> {
+    hardening::set_elevated_autostart(enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_windows_security() -> Result<(), String> {
+    hardening::open_windows_security_settings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn run_asm_benchmark() -> serde_json::Value {
     let caps = engine_asm::detect_cpu_capabilities();
     let buf: Vec<u8> = (0..(16 * 1024 * 1024usize))
@@ -557,6 +583,11 @@ pub fn run() {
             get_cloud_keys_status,
             cloud_hash_lookup,
             check_updates,
+            dismiss_recent_threat,
+            get_windows_security,
+            configure_defender_exclusions,
+            toggle_elevated_autostart,
+            open_windows_security,
             run_asm_benchmark,
         ])
         .run(tauri::generate_context!())
