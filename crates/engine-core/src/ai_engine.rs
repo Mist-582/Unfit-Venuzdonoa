@@ -22,6 +22,7 @@ pub struct AiAnalysisReport {
     pub file_type: String,
     pub entropy: f64,
     pub chi_square: f64,
+    pub has_pe_signature: bool,
     pub xor_obfuscation: Option<String>,
     pub reasons: Vec<String>,
     pub feature_summary: Vec<(String, f32)>,
@@ -34,7 +35,8 @@ const SUSPICIOUS_INJECTION_APIS: &[&str] = &[
     "ntunmapviewofsection",
     "setthreadcontext",
     "queueuserapc",
-    "openprocess",
+    "ntwritevirtualmemory",
+    "rtlcreateuserthread",
 ];
 
 const SUSPICIOUS_STEALER_APIS: &[&str] = &[
@@ -44,8 +46,6 @@ const SUSPICIOUS_STEALER_APIS: &[&str] = &[
     "minidumpwritedump",
     "lsalookup",
     "urldownloadtofile",
-    "internetopenurl",
-    "winhttpopen",
 ];
 
 const SUSPICIOUS_CRYPTO_APIS: &[&str] = &[
@@ -56,6 +56,58 @@ const SUSPICIOUS_CRYPTO_APIS: &[&str] = &[
     "shellexecute",
 ];
 
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn is_known_installer_or_archive_overlay(
+    pe: &goblin::pe::PE,
+    data: &[u8],
+    max_raw_end: usize,
+) -> bool {
+    for sec in &pe.sections {
+        let sname = String::from_utf8_lossy(&sec.name)
+            .trim_end_matches('\0')
+            .to_ascii_lowercase();
+        if sname.contains(".wixburn") || sname.contains(".nsis") || sname.contains("inno") {
+            return true;
+        }
+    }
+
+    let head = &data[..data.len().min(262_144)];
+    const MARKERS: &[&[u8]] = &[
+        b"NullsoftInst",
+        b"Nullsoft.NSIS",
+        b"Inno Setup",
+        b"InstallShield",
+        b"ISSetup",
+        b"7z\xBC\xAF\x27\x1C",
+        b"Rar!\x1A\x07",
+        b"MSCF",
+    ];
+    if MARKERS.iter().any(|m| contains_bytes(head, m)) {
+        return true;
+    }
+
+    if max_raw_end < data.len() {
+        let ov_end = (max_raw_end + 65_536).min(data.len());
+        let ov_head = &data[max_raw_end..ov_end];
+        if ov_head.starts_with(b"PK\x03\x04")
+            || ov_head.starts_with(b"\x1F\x8B")
+            || ov_head.starts_with(b"BZh")
+            || ov_head.starts_with(b"ISc(")
+            || MARKERS.iter().any(|m| contains_bytes(ov_head, m))
+        {
+            return true;
+        }
+    }
+
+    let tail_start = data.len().saturating_sub(16_384);
+    contains_bytes(&data[tail_start..], b"MEI\x0c\x0b\x0a\x0b\x0e")
+}
 const PACKER_SECTION_NAMES: &[&str] = &[
     "upx", ".upx", "aspack", "themida", "vmprotect", ".vmp", "mpress", ".enigma", "petite",
 ];
@@ -84,6 +136,7 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
     }
 
     // SIMD differential XOR scan for hidden PE/script markers
+    // Skip key 0x20 when the slice is merely plain uppercase/lowercase ASCII (e.g. "POWERSHELL")
     let mut xor_hit: Option<String> = None;
     for (label, needle) in [
         ("Hidden DOS/PE stub", b"This program cannot be run" as &[u8]),
@@ -91,6 +144,12 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         ("Hidden HTTP dropper", b"http://"),
     ] {
         if let Some((key, off)) = scan_single_byte_xor(data, needle) {
+            if key == 0x20
+                && off + needle.len() <= data.len()
+                && data[off..off + needle.len()].eq_ignore_ascii_case(needle)
+            {
+                continue;
+            }
             xor_hit = Some(format!("{label} (XOR 0x{key:02X} @ 0x{off:X})"));
             features[3] = 1.0;
             reasons.push(format!(
@@ -134,6 +193,14 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         ext_lower.to_uppercase()
     };
 
+    let mut has_signature = false;
+    let mut is_resource_only_dll = false;
+    let mut installer_overlay = false;
+    let mut rwx_sections = 0usize;
+    let mut packer_sections = 0usize;
+    let mut inj_hits = 0usize;
+    let mut system_masquerade = false;
+
     // Binary structural analysis via Goblin
     if data.len() >= 64 {
         match Object::parse(data) {
@@ -142,8 +209,6 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
                 features[6] = 1.0;
 
                 // Section heuristics
-                let mut rwx_sections = 0usize;
-                let mut packer_sections = 0usize;
                 let mut high_ent_sections = 0usize;
                 let mut max_raw_end = 0usize;
 
@@ -171,6 +236,13 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
                     }
                 }
 
+                let has_exec_section = pe
+                    .sections
+                    .iter()
+                    .any(|s| (s.characteristics & 0x2000_0000) != 0);
+                is_resource_only_dll =
+                    pe.is_lib && (!has_exec_section || (pe.entry == 0 && pe.imports.is_empty()));
+
                 if rwx_sections > 0 {
                     features[7] = (rwx_sections as f32 / 3.0).min(1.0);
                     reasons.push(format!(
@@ -181,7 +253,7 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
                     features[8] = 1.0;
                     reasons.push("Known executable packer section name detected".into());
                 }
-                if high_ent_sections > 0 {
+                if high_ent_sections > 0 && !is_resource_only_dll {
                     features[9] = (high_ent_sections as f32 / 3.0).min(1.0);
                 }
 
@@ -197,8 +269,8 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
                     }
                 }
 
-                // Unsigned PE check (Certificate Table data directory index 4)
-                let has_signature = pe
+                // Embedded Certificate Table check (followed by offline WinVerifyTrust in scanner.rs)
+                has_signature = pe
                     .header
                     .optional_header
                     .and_then(|opt| opt.data_directories.get_certificate_table().copied())
@@ -209,7 +281,6 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
                 }
 
                 // Suspicious import analysis
-                let mut inj_hits = 0usize;
                 let mut steal_hits = 0usize;
                 let mut crypto_hits = 0usize;
                 for imp in &pe.imports {
@@ -238,12 +309,54 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
                         "Imports {steal_hits} credential-theft / hook / network-dropper APIs"
                     ));
                 }
-                if pe.imports.len() <= 3 && ent.shannon_entropy > 6.8 {
+                if !is_resource_only_dll && pe.imports.len() <= 3 && ent.shannon_entropy > 6.8 {
                     features[15] = 1.0;
                     reasons.push("Minimal IAT combined with high entropy (likely packed/stub)".into());
                 }
-                if pe.sections.len() <= 2 {
+                if pe.sections.len() <= 2 && !is_resource_only_dll {
                     features[16] = 1.0;
+                }
+
+                installer_overlay = is_known_installer_or_archive_overlay(&pe, data, max_raw_end);
+                if installer_overlay
+                    && rwx_sections == 0
+                    && packer_sections == 0
+                    && inj_hits < 2
+                    && features[3] == 0.0
+                    && features[4] == 0.0
+                {
+                    features[1] = 0.0;
+                    features[2] = 0.0;
+                    features[9] = 0.0;
+                    features[10] = 0.0;
+                    reasons.retain(|r| {
+                        !r.contains("High Shannon entropy") && !r.contains("Large appended PE overlay")
+                    });
+                }
+
+                // System binary name masquerading outside Windows system folders
+                const CRITICAL_WIN_BINARIES: &[&str] = &[
+                    "svchost.exe",
+                    "lsass.exe",
+                    "csrss.exe",
+                    "services.exe",
+                    "smss.exe",
+                    "winlogon.exe",
+                    "runtimebroker.exe",
+                ];
+                let in_win_sys_dir = path_str.contains("\\windows\\system32\\")
+                    || path_str.contains("\\windows\\syswow64\\")
+                    || path_str.contains("\\windows\\winsxs\\")
+                    || path_str.contains("\\windows\\boot\\");
+                if !has_signature
+                    && CRITICAL_WIN_BINARIES.iter().any(|b| name_lower == *b)
+                    && !in_win_sys_dir
+                {
+                    system_masquerade = true;
+                    reasons.push(
+                        "Unsigned executable masquerading as a Windows system process outside System32"
+                            .into(),
+                    );
                 }
             }
             Ok(Object::Elf(elf)) => {
@@ -263,10 +376,10 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         ext_lower.as_str(),
         "ps1" | "bat" | "cmd" | "vbs" | "vbe" | "js" | "jse" | "hta" | "wsf" | "py"
     );
+    let mut script_hits = 0usize;
     if is_script || features[6] == 0.0 {
         let sample_len = data.len().min(262_144);
         let text = String::from_utf8_lossy(&data[..sample_len]).to_ascii_lowercase();
-        let mut script_hits = 0usize;
 
         for (idx, (pattern, desc)) in [
             ("-encodedcommand", "Encoded PowerShell command"),
@@ -311,7 +424,17 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         (features[13] * 0.9 + features[14] * 0.6 + features[15] * 0.7 + features[10] * 0.45)
             .clamp(0.0, 1.8);
 
+    let sig_bias = if has_signature && features[3] == 0.0 && rwx_sections == 0 && packer_sections == 0
+    {
+        -0.65
+    } else {
+        0.0
+    };
+    let masq_boost = if system_masquerade { 2.4 } else { 0.0 };
+
     let raw_logit = -2.85
+        + sig_bias
+        + masq_boost
         + features[0] * 0.85
         + features[2] * 0.65
         + features[9] * 0.75
@@ -344,9 +467,37 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         reasons.retain(|r| !r.contains("High Shannon entropy"));
     }
 
-    let verdict = if ai_score >= 72.0 {
+    // Resource-only DLLs (bootres.dll, .mui, icon/font packs) have zero executable code
+    if is_resource_only_dll && features[3] == 0.0 && features[4] == 0.0 {
+        ai_score = ai_score.min(10.0);
+        reasons.clear();
+    }
+
+    // Corroborating hard-signal guard: entropy, installer overlays, or generic UI/runtime DLLs alone are NOT threats
+    let has_hard_signal = features[3] > 0.0
+        || features[4] > 0.0
+        || rwx_sections > 0
+        || packer_sections > 0
+        || inj_hits >= 2
+        || script_hits >= 2
+        || system_masquerade
+        || features[18] > 0.0;
+    if features[6] > 0.0 && !has_hard_signal {
+        ai_score = ai_score.min(30.0);
+        if installer_overlay {
+            reasons.clear();
+        } else {
+            reasons.retain(|r| {
+                !r.contains("High Shannon entropy")
+                    && !r.contains("Large appended PE overlay")
+                    && !r.contains("Minimal IAT")
+            });
+        }
+    }
+
+    let verdict = if ai_score >= 78.0 {
         ThreatVerdict::Malicious
-    } else if ai_score >= 42.0 {
+    } else if ai_score >= 52.0 {
         ThreatVerdict::Suspicious
     } else {
         ThreatVerdict::Clean
@@ -367,6 +518,7 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         file_type,
         entropy: ent.shannon_entropy,
         chi_square: ent.chi_square,
+        has_pe_signature: has_signature,
         xor_obfuscation: xor_hit,
         reasons,
         feature_summary,
@@ -402,5 +554,80 @@ mod tests {
         );
         assert_eq!(rep.verdict, ThreatVerdict::Clean);
         assert!(rep.ai_score <= 22.0);
+    }
+
+    fn build_synthetic_pe(dll: bool, exec_section: bool, sec_name: &[u8; 8], sec_payload: &[u8], overlay: &[u8]) -> Vec<u8> {
+        let mut buf = vec![0u8; 0x200];
+        // DOS Header
+        buf[0] = b'M';
+        buf[1] = b'Z';
+        buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        // PE\0\0 at 0x80
+        buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+        // COFF Header (20 bytes at 0x84): Machine = i386 (0x014C), NumberOfSections = 1, SizeOfOptionalHeader = 0xE0, Characteristics
+        buf[0x84..0x86].copy_from_slice(&0x014Cu16.to_le_bytes());
+        buf[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        buf[0x94..0x96].copy_from_slice(&0x00E0u16.to_le_bytes());
+        let chars: u16 = if dll { 0x2102 } else { 0x0102 };
+        buf[0x96..0x98].copy_from_slice(&chars.to_le_bytes());
+        // Optional Header PE32 (0x98, magic 0x010B), 16 data dirs -> section header at 0x98 + 0xE0 = 0x178
+        buf[0x98..0x9A].copy_from_slice(&0x010Bu16.to_le_bytes());
+        let entry: u32 = if exec_section { 0x1000 } else { 0 };
+        buf[0xA8..0xAC].copy_from_slice(&entry.to_le_bytes());
+        buf[0xB4..0xB8].copy_from_slice(&0x0040_0000u32.to_le_bytes());
+        buf[0xB8..0xBC].copy_from_slice(&0x1000u32.to_le_bytes());
+        buf[0xBC..0xC0].copy_from_slice(&0x200u32.to_le_bytes());
+        buf[0xD0..0xD4].copy_from_slice(&0x3000u32.to_le_bytes());
+        buf[0xD4..0xD8].copy_from_slice(&0x200u32.to_le_bytes());
+        buf[0xF4..0xF8].copy_from_slice(&16u32.to_le_bytes());
+
+        // 1st Section Header at 0x178 (40 bytes)
+        buf[0x178..0x180].copy_from_slice(sec_name);
+        let raw_size = sec_payload.len() as u32;
+        buf[0x180..0x184].copy_from_slice(&raw_size.to_le_bytes()); // VirtualSize
+        buf[0x184..0x188].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+        buf[0x188..0x18C].copy_from_slice(&raw_size.to_le_bytes()); // SizeOfRawData
+        buf[0x18C..0x190].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+        let sec_chars: u32 = if exec_section { 0x6000_0020 } else { 0x4000_0040 };
+        buf[0x19C..0x1A0].copy_from_slice(&sec_chars.to_le_bytes());
+
+        buf.extend_from_slice(sec_payload);
+        buf.extend_from_slice(overlay);
+        buf
+    }
+
+    #[test]
+    fn test_xor_key_0x20_uppercase_powershell_not_false_positive() {
+        let cmd = b"@echo off\r\necho Running POWERSHELL -NoProfile check...\r\n";
+        let rep = analyze_with_ai(Path::new("F:\\Windows\\MAS_AIO.cmd"), cmd);
+        assert!(rep.xor_obfuscation.is_none(), "case flip should not trigger XOR alert");
+    }
+
+    #[test]
+    fn test_real_xor_key_0x5a_powershell_still_detected() {
+        let mut payload: Vec<u8> = b"aaaa powershell hidden stage bbbb".iter().map(|b| b ^ 0x5A).collect();
+        payload.extend(std::iter::repeat(0x5Au8).take(64));
+        let rep = analyze_with_ai(Path::new("C:\\Users\\test\\dropper.bin"), &payload);
+        assert!(rep.xor_obfuscation.is_some());
+    }
+
+    #[test]
+    fn test_resource_only_dll_is_clean() {
+        let payload: Vec<u8> = (0..16_384).map(|i| ((i * 197 + 43) & 0xFF) as u8).collect();
+        let pe = build_synthetic_pe(true, false, b".rsrc\0\0\0", &payload, &[]);
+        let rep = analyze_with_ai(Path::new("F:\\Windows\\bootres.dll"), &pe);
+        assert_eq!(rep.file_type, "PE32");
+        assert_eq!(rep.verdict, ThreatVerdict::Clean);
+    }
+
+    #[test]
+    fn test_installer_overlay_pe_is_clean() {
+        let code = vec![0x90u8; 4096];
+        let mut overlay = Vec::from(&b"NullsoftInst____installer_payload"[..]);
+        overlay.extend((0..160_000).map(|i| ((i * 179 + 11) & 0xFF) as u8));
+        let pe = build_synthetic_pe(false, true, b".text\0\0\0", &code, &overlay);
+        let rep = analyze_with_ai(Path::new("F:\\Utils\\WinampSetup.exe"), &pe);
+        assert_eq!(rep.file_type, "PE32");
+        assert_eq!(rep.verdict, ThreatVerdict::Clean);
     }
 }

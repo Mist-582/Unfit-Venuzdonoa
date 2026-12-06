@@ -26,7 +26,7 @@ rule Process_Injection_APIs
         $a3 = "CreateRemoteThread" ascii
         $a4 = "NtUnmapViewOfSection" ascii
     condition:
-        3 of them
+        uint16(0) == 0x5A4D and filesize < 8MB and 3 of them
 }
 
 rule Mimikatz_And_LSASS_Dump

@@ -53,6 +53,7 @@ interface Props {
   onToggleWindowsAutoRepair: (next: boolean) => void;
   onToggleEco: (next: boolean) => void;
   onQuarantineThreat: (finding: ThreatFinding) => void;
+  onWhitelistThreat: (finding: ThreatFinding) => void;
   onDismissThreat: (filePath: string) => void;
   onNavigate: (tab: NavTab) => void;
   onStatusMessage: (msg: string) => void;
@@ -75,6 +76,7 @@ export const DashboardView: React.FC<Props> = ({
   onToggleWindowsAutoRepair,
   onToggleEco,
   onQuarantineThreat,
+  onWhitelistThreat,
   onDismissThreat,
   onNavigate,
   onStatusMessage,
@@ -593,53 +595,78 @@ export const DashboardView: React.FC<Props> = ({
           </p>
         ) : (
           <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-            {overview.recent_threats.slice(0, 10).map((t, i) => (
-              <div
-                key={`${t.sha256}-${i}`}
-                className="card-sub px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold" style={{ color: "var(--danger)" }}>
-                      {t.threat_name}
-                    </span>
-                    <span className="font-mono" style={{ color: "var(--muted)" }}>
-                      ({t.detection_engine} · AI {t.ai_score.toFixed(0)}%)
-                    </span>
+            {overview.recent_threats.slice(0, 10).map((t, i) => {
+              const isMal = t.verdict === "malicious";
+              return (
+                <div
+                  key={`${t.sha256}-${i}`}
+                  className="card-sub px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="text-[10px] px-1.5 py-0.5 rounded font-bold uppercase"
+                        style={{
+                          background: isMal ? "var(--danger)" : "var(--warning)",
+                          color: isMal ? "#fff" : "#000",
+                        }}
+                      >
+                        {isMal ? "ОПАСНЫЙ ВИРУС" : "ПОДОЗРИТЕЛЬНО"}
+                      </span>
+                      <span
+                        className="font-bold"
+                        style={{ color: isMal ? "var(--danger)" : "var(--warning)" }}
+                      >
+                        {t.threat_name}
+                      </span>
+                      <span className="font-mono" style={{ color: "var(--muted)" }}>
+                        ({t.detection_engine} · AI {t.ai_score.toFixed(0)}%)
+                      </span>
+                    </div>
+                    <div className="font-mono truncate max-w-2xl mt-0.5" style={{ color: "var(--muted)" }}>
+                      {t.file_path}
+                    </div>
                   </div>
-                  <div className="font-mono truncate max-w-2xl mt-0.5" style={{ color: "var(--muted)" }}>
-                    {t.file_path}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {!t.auto_quarantined ? (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!t.auto_quarantined ? (
+                      <>
+                        <button
+                          onClick={() => onQuarantineThreat(t)}
+                          className="btn-cta px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1"
+                          style={{ background: "var(--primary)", color: "#fff" }}
+                        >
+                          <Lock className="w-3 h-3" />
+                          В карантин
+                        </button>
+                        <button
+                          onClick={() => onWhitelistThreat(t)}
+                          title="Добавить путь в исключения"
+                          className="btn-cta card-panel px-2 py-1 rounded-lg font-semibold flex items-center gap-1"
+                        >
+                          <ShieldCheck className="w-3 h-3" style={{ color: "var(--success)" }} />
+                          В исключения
+                        </button>
+                      </>
+                    ) : (
+                      <span
+                        className="px-2 py-0.5 rounded font-bold"
+                        style={{ background: "var(--success)", color: "#000" }}
+                      >
+                        ОБЕЗВРЕЖЕН (.uvq)
+                      </span>
+                    )}
                     <button
-                      onClick={() => onQuarantineThreat(t)}
-                      className="btn-cta px-2.5 py-1 rounded-lg font-semibold flex items-center gap-1"
-                      style={{ background: "var(--primary)", color: "#fff" }}
+                      onClick={() => onDismissThreat(t.file_path)}
+                      title="Скрыть уведомление"
+                      className="p-1 rounded-lg hover:bg-white/10"
+                      style={{ color: "var(--muted)" }}
                     >
-                      <Lock className="w-3 h-3" />
-                      В карантин
+                      <X className="w-3.5 h-3.5" />
                     </button>
-                  ) : (
-                    <span
-                      className="px-2 py-0.5 rounded font-bold"
-                      style={{ background: "var(--success)", color: "#000" }}
-                    >
-                      QUARANTINED
-                    </span>
-                  )}
-                  <button
-                    onClick={() => onDismissThreat(t.file_path)}
-                    title="Скрыть уведомление"
-                    className="p-1 rounded-lg hover:bg-white/10"
-                    style={{ color: "var(--muted)" }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

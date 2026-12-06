@@ -177,11 +177,87 @@ pub fn compile_yara_scanner() -> CompiledYara {
     }
 }
 
+/// Offline Authenticode cryptographic verification via Windows WinVerifyTrust.
+/// Returns `true` only if the PE has an intact signature chained to a Windows Trusted Root CA.
+pub fn verify_authenticode_signature(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::WinTrust::{
+            WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
+            WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
+            WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        };
+
+        if !path.is_file() {
+            return false;
+        }
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+
+        let mut file_info = WINTRUST_FILE_INFO {
+            cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+            pcwszFilePath: wide.as_ptr(),
+            hFile: core::ptr::null_mut(),
+            pgKnownSubject: core::ptr::null_mut(),
+        };
+
+        let mut guid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        let mut wt_data: WINTRUST_DATA = unsafe { core::mem::zeroed() };
+        wt_data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
+        wt_data.dwUIChoice = WTD_UI_NONE;
+        wt_data.fdwRevocationChecks = WTD_REVOKE_NONE;
+        wt_data.dwUnionChoice = WTD_CHOICE_FILE;
+        wt_data.Anonymous = WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        };
+        wt_data.dwStateAction = WTD_STATEACTION_VERIFY;
+        wt_data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+        let status = unsafe {
+            WinVerifyTrust(
+                core::ptr::null_mut(),
+                &mut guid,
+                (&mut wt_data as *mut WINTRUST_DATA).cast(),
+            )
+        };
+        wt_data.dwStateAction = WTD_STATEACTION_CLOSE;
+        unsafe {
+            WinVerifyTrust(
+                core::ptr::null_mut(),
+                &mut guid,
+                (&mut wt_data as *mut WINTRUST_DATA).cast(),
+            );
+        }
+        status == 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Scan a single file synchronously across Hash DB, YARA (`boreal`), ASM/SIMD, and AI engine.
 pub fn scan_single_file(
     path: &Path,
     db: &ThreatDatabase,
     yara: &YaraScanner,
+    max_file_bytes: u64,
+    auto_quarantine: bool,
+) -> Option<ThreatFinding> {
+    let excl = crate::exclusions::ExclusionsConfig::load();
+    scan_single_file_with_exclusions(path, db, yara, &excl, max_file_bytes, auto_quarantine)
+}
+
+pub fn scan_single_file_with_exclusions(
+    path: &Path,
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    excl: &crate::exclusions::ExclusionsConfig,
     max_file_bytes: u64,
     auto_quarantine: bool,
 ) -> Option<ThreatFinding> {
@@ -198,7 +274,7 @@ pub fn scan_single_file(
     let norm = path.to_string_lossy().to_ascii_lowercase();
     if norm.contains("\\unfitvenuzdonoa\\quarantine")
         || norm.ends_with(".uvq")
-        || crate::exclusions::ExclusionsConfig::load().is_path_excluded(path)
+        || excl.is_path_excluded(path)
     {
         return None;
     }
@@ -222,7 +298,7 @@ pub fn scan_single_file(
         &owned_buf
     };
 
-    scan_bytes(path, data, db, yara, auto_quarantine)
+    scan_bytes_with_exclusions(path, data, db, yara, excl, auto_quarantine)
 }
 
 /// Scan an in-memory byte slice across Hash DB, YARA (`boreal`), ASM/SIMD, and AI engine.
@@ -233,10 +309,21 @@ pub fn scan_bytes(
     yara: &YaraScanner,
     auto_quarantine: bool,
 ) -> Option<ThreatFinding> {
+    let excl = crate::exclusions::ExclusionsConfig::load();
+    scan_bytes_with_exclusions(path, data, db, yara, &excl, auto_quarantine)
+}
+
+pub fn scan_bytes_with_exclusions(
+    path: &Path,
+    data: &[u8],
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    excl: &crate::exclusions::ExclusionsConfig,
+    auto_quarantine: bool,
+) -> Option<ThreatFinding> {
     if data.is_empty() {
         return None;
     }
-    let excl = crate::exclusions::ExclusionsConfig::load();
     if excl.is_path_excluded(path) {
         return None;
     }
@@ -258,6 +345,19 @@ pub fn scan_bytes(
     }
 
     let ai = analyze_with_ai(path, data);
+
+    // For digitally signed executables that were only flagged by heuristics (or generic Process_Injection_APIs),
+    // verify the cryptographic signature offline via WinVerifyTrust before raising an alert.
+    let only_generic_yara =
+        yara_matches.len() == 1 && yara_matches[0] == "Process_Injection_APIs";
+    if hash_hit.is_none()
+        && ai.has_pe_signature
+        && path.is_file()
+        && ((yara_matches.is_empty() && ai.verdict != ThreatVerdict::Clean) || only_generic_yara)
+        && verify_authenticode_signature(path)
+    {
+        return None;
+    }
 
     let (verdict, engine, threat_name, mut reasons) = if let Some(sig_name) = hash_hit {
         let mut r = ai.reasons;
@@ -486,6 +586,7 @@ where
     let bs_clone = Arc::clone(&bytes_scanned);
     let tf_clone = Arc::clone(&threats_found);
     let cancel_clone = Arc::clone(&cancel_flag);
+    let excl = crate::exclusions::ExclusionsConfig::load();
 
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -495,7 +596,14 @@ where
                         return;
                     }
                     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-                    let finding = scan_single_file(path, db, yara, max_bytes, auto_quarantine);
+                    let finding = scan_single_file_with_exclusions(
+                        path,
+                        db,
+                        yara,
+                        &excl,
+                        max_bytes,
+                        auto_quarantine,
+                    );
                     sf_clone.fetch_add(1, Ordering::Relaxed);
                     bs_clone.fetch_add(size.min(max_bytes), Ordering::Relaxed);
                     if finding.is_some() {

@@ -10,6 +10,7 @@ import {
   Lock,
   Play,
   RefreshCw,
+  ShieldCheck,
   Square,
   Usb,
   Zap,
@@ -29,6 +30,7 @@ interface Props {
   onCancelScan: () => void;
   onRunEicar: () => void;
   onQuarantineFile: (finding: ThreatFinding) => void;
+  onWhitelistFile: (finding: ThreatFinding) => void;
 }
 
 export const ScannerView: React.FC<Props> = ({
@@ -39,9 +41,10 @@ export const ScannerView: React.FC<Props> = ({
   onCancelScan,
   onRunEicar,
   onQuarantineFile,
+  onWhitelistFile,
 }) => {
   const [customPath, setCustomPath] = useState("C:\\Users");
-  const [autoQuarantine, setAutoQuarantine] = useState(false);
+  const [autoQuarantine, setAutoQuarantine] = useState(true);
   const [drives, setDrives] = useState<LogicalDriveInfo[]>([]);
   const [selectedDrives, setSelectedDrives] = useState<string[]>([]);
   const [pickingPath, setPickingPath] = useState(false);
@@ -113,7 +116,7 @@ export const ScannerView: React.FC<Props> = ({
               onChange={(e) => setAutoQuarantine(e.target.checked)}
               className="accent-rose-600"
             />
-            Автоматически отправлять угрозы в AES-256 карантин
+            Автоматически обезвреживать опасные вирусы (Malicious) в AES-256 карантин
           </label>
         </div>
 
@@ -364,45 +367,89 @@ export const ScannerView: React.FC<Props> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {lastSummary.threats.map((t, idx) => (
-                <div key={`${t.sha256}-${idx}`} className="card-sub p-4 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4" style={{ color: "var(--danger)" }} />
-                      <span className="font-bold text-sm" style={{ color: "var(--danger)" }}>
-                        {t.threat_name}
-                      </span>
-                      <span className="text-xs px-2 py-0.5 rounded font-mono" style={{ background: "var(--surface)" }}>
-                        {t.detection_engine} · AI {t.ai_score.toFixed(1)}% · Ent {t.entropy.toFixed(2)}
-                      </span>
-                    </div>
-                    {!t.auto_quarantined ? (
-                      <button
-                        onClick={() => onQuarantineFile(t)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5"
-                        style={{ background: "var(--primary)", color: "#fff" }}
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                        В карантин
-                      </button>
-                    ) : (
-                      <span className="text-xs font-semibold" style={{ color: "var(--success)" }}>
-                        Изолирован в .uvq
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xs font-mono break-all" style={{ color: "var(--muted)" }}>
-                    {t.file_path}
-                  </div>
-                  <div className="text-xs space-y-0.5">
-                    {t.reasons.map((r, i) => (
-                      <div key={i} style={{ color: "var(--text)" }}>
-                        • {r}
+              {lastSummary.threats.map((t, idx) => {
+                const isMalicious = t.verdict === "malicious";
+                return (
+                  <div
+                    key={`${t.sha256}-${idx}`}
+                    className="card-sub p-4 space-y-2"
+                    style={{
+                      borderColor: isMalicious
+                        ? "rgba(239, 68, 68, 0.45)"
+                        : "rgba(245, 158, 11, 0.4)",
+                    }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <AlertTriangle
+                          className="w-4 h-4"
+                          style={{ color: isMalicious ? "var(--danger)" : "var(--warning)" }}
+                        />
+                        <span
+                          className="text-[10px] px-2 py-0.5 rounded font-bold uppercase"
+                          style={{
+                            background: isMalicious ? "var(--danger)" : "var(--warning)",
+                            color: isMalicious ? "#fff" : "#000",
+                          }}
+                        >
+                          {isMalicious ? "ОПАСНЫЙ ВИРУС" : "ПОДОЗРИТЕЛЬНО · не удален"}
+                        </span>
+                        <span
+                          className="font-bold text-sm"
+                          style={{ color: isMalicious ? "var(--danger)" : "var(--warning)" }}
+                        >
+                          {t.threat_name}
+                        </span>
+                        <span
+                          className="text-xs px-2 py-0.5 rounded font-mono"
+                          style={{ background: "var(--surface)" }}
+                        >
+                          {t.detection_engine} · AI {t.ai_score.toFixed(1)}% · Ent {t.entropy.toFixed(2)}
+                        </span>
                       </div>
-                    ))}
+                      <div className="flex items-center gap-2">
+                        {!t.auto_quarantined ? (
+                          <button
+                            onClick={() => onQuarantineFile(t)}
+                            className="btn-cta px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                            style={{ background: "var(--primary)", color: "#fff" }}
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            В карантин
+                          </button>
+                        ) : (
+                          <span
+                            className="text-xs px-2.5 py-1 rounded font-bold"
+                            style={{ background: "var(--success)", color: "#000" }}
+                          >
+                            ОБЕЗВРЕЖЕН (.uvq)
+                          </span>
+                        )}
+                        {!t.auto_quarantined && (
+                          <button
+                            onClick={() => onWhitelistFile(t)}
+                            className="btn-cta card-panel px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1"
+                            title="Добавить файл в белый список и больше не проверять"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" style={{ color: "var(--success)" }} />
+                            В исключения
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-xs font-mono break-all" style={{ color: "var(--muted)" }}>
+                      {t.file_path}
+                    </div>
+                    <div className="text-xs space-y-0.5">
+                      {t.reasons.map((r, i) => (
+                        <div key={i} style={{ color: "var(--text)" }}>
+                          • {r}
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

@@ -225,7 +225,38 @@ export default function App() {
     try {
       await api.quarantineTarget(f.file_path, f.threat_name, f.ai_score);
       await api.dismissRecentThreat(f.file_path);
+      setLastSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              threats: prev.threats.map((item) =>
+                item.file_path === f.file_path
+                  ? { ...item, auto_quarantined: true }
+                  : item
+              ),
+            }
+          : prev
+      );
       showToast(`Файл ${f.file_name} зашифрован и помещен в карантин.`);
+      refreshOverview();
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleWhitelistFinding = async (f: ThreatFinding) => {
+    try {
+      await api.addExclusion(f.file_path);
+      await api.dismissRecentThreat(f.file_path);
+      setLastSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              threats: prev.threats.filter((item) => item.file_path !== f.file_path),
+            }
+          : prev
+      );
+      showToast(`Путь ${f.file_name} добавлен в белый список исключений.`);
       refreshOverview();
     } catch (e) {
       showToast(String(e));
@@ -484,8 +515,8 @@ export default function App() {
                   scanProgress={scanProgress}
                   usbProgress={usbProgress}
                   onCancelScan={() => api.cancelScan()}
-                  onQuickScan={() => handleStartScan("quick", [], false)}
-                  onFullScan={() => handleStartScan("full", [], false)}
+                  onQuickScan={() => handleStartScan("quick", [], true)}
+                  onFullScan={() => handleStartScan("full", [], true)}
                   onToggleRealtime={(next) =>
                     handleToggleRealtime(next, overview.auto_quarantine)
                   }
@@ -497,6 +528,7 @@ export default function App() {
                     handleSaveEco({ ...overview.eco, eco_mode: next })
                   }
                   onQuarantineThreat={handleQuarantineFinding}
+                  onWhitelistThreat={handleWhitelistFinding}
                   onDismissThreat={handleDismissThreat}
                   onNavigate={setTab}
                   onStatusMessage={showToast}
@@ -511,6 +543,7 @@ export default function App() {
                   onCancelScan={() => api.cancelScan()}
                   onRunEicar={handleRunEicar}
                   onQuarantineFile={handleQuarantineFinding}
+                  onWhitelistFile={handleWhitelistFinding}
                 />
               )}
               {tab === "realtime" && (
@@ -519,7 +552,7 @@ export default function App() {
                   autoQuarantine={overview.auto_quarantine}
                   onToggleRealtime={handleToggleRealtime}
                   onToggleRansomware={handleToggleRansomware}
-                  onScanUsb={(root) => handleStartScan("custom", [root], false)}
+                  onScanUsb={(root) => handleStartScan("custom", [root], true)}
                   onStatusMessage={showToast}
                 />
               )}

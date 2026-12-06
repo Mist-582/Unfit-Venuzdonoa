@@ -38,7 +38,7 @@ impl RealtimeShield {
     pub fn new() -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),
-            auto_quarantine: Arc::new(AtomicBool::new(false)),
+            auto_quarantine: Arc::new(AtomicBool::new(true)),
             watched_paths: Arc::new(RwLock::new(default_watch_dirs())),
             events: Arc::new(RwLock::new(VecDeque::with_capacity(200))),
             handle: None,
