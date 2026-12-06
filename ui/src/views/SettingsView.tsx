@@ -3,6 +3,7 @@ import { Cloud, Download, Palette, Plus, RefreshCw, Server, ShieldCheck, Trash2 
 import { api } from "../api";
 import type {
   AppOverview,
+  AutoUpdateConfig,
   EcoConfig,
   ExclusionItem,
   FeedDescriptor,
@@ -66,11 +67,34 @@ export const SettingsView: React.FC<Props> = ({
   const [mbKey, setMbKey] = useState("");
   const [exclusions, setExclusions] = useState<ExclusionItem[]>([]);
   const [newExclusion, setNewExclusion] = useState("");
+  const [autoCfg, setAutoCfg] = useState<AutoUpdateConfig>({
+    auto_db_update: true,
+    db_interval_hours: 6,
+    auto_app_check: true,
+    custom_server_url: null,
+  });
 
   useEffect(() => {
     api.getFeedsCatalog().then(setFeeds).catch(() => {});
     api.listExclusions().then(setExclusions).catch(() => {});
+    api
+      .getAutoUpdateConfig()
+      .then((cfg) => {
+        setAutoCfg(cfg);
+        if (cfg.custom_server_url) setCustomServer(cfg.custom_server_url);
+      })
+      .catch(() => {});
   }, []);
+
+  const handleSaveAutoCfg = async (next: AutoUpdateConfig) => {
+    setAutoCfg(next);
+    try {
+      await api.setAutoUpdateConfig(next);
+      onStatusMessage("Настройки автообновления сохранены.");
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
 
   const handleAddExclusion = async () => {
     if (!newExclusion.trim()) return;
@@ -370,8 +394,48 @@ export const SettingsView: React.FC<Props> = ({
         <div className="card-panel p-5 space-y-3">
           <h3 className="font-semibold text-base flex items-center gap-2">
             <Server className="w-4 h-4" style={{ color: "var(--primary)" }} />
-            Автообновление (GitHub или свой сервер)
+            Автообновление баз и программы
           </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <label className="card-sub p-2.5 flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoCfg.auto_db_update}
+                onChange={(e) =>
+                  handleSaveAutoCfg({ ...autoCfg, auto_db_update: e.target.checked })
+                }
+              />
+              <span>Автообновление баз угроз</span>
+            </label>
+            <label className="card-sub p-2.5 flex items-center justify-between gap-2">
+              <span>Интервал (ч.):</span>
+              <select
+                value={autoCfg.db_interval_hours}
+                onChange={(e) =>
+                  handleSaveAutoCfg({
+                    ...autoCfg,
+                    db_interval_hours: Number(e.target.value) || 6,
+                  })
+                }
+                className="px-2 py-1 rounded card-panel font-mono"
+              >
+                <option value={3}>3 ч.</option>
+                <option value={6}>6 ч.</option>
+                <option value={12}>12 ч.</option>
+                <option value={24}>24 ч.</option>
+              </select>
+            </label>
+          </div>
+          <label className="card-sub p-2.5 flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoCfg.auto_app_check}
+              onChange={(e) =>
+                handleSaveAutoCfg({ ...autoCfg, auto_app_check: e.target.checked })
+              }
+            />
+            <span>Проверять обновления программы при запуске</span>
+          </label>
           <input
             type="text"
             value={customServer}
@@ -379,29 +443,47 @@ export const SettingsView: React.FC<Props> = ({
             placeholder="Опционально: URL вашего сервера (пусто = GitHub Releases)"
             className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
           />
-          <button
-            onClick={handleCheckAppUpdate}
-            className="px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5"
-            style={{ background: "var(--primary)", color: "#fff" }}
-          >
-            <Download className="w-3.5 h-3.5" />
-            Проверить обновления
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={handleCheckAppUpdate}
+              className="btn-cta px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+              style={{ background: "var(--primary)", color: "#fff" }}
+            >
+              <Download className="w-3.5 h-3.5" />
+              Проверить обновления
+            </button>
+            {updateInfo?.update_available && updateInfo.is_direct_exe && (
+              <button
+                onClick={() =>
+                  api
+                    .downloadAndInstallUpdate(updateInfo.download_url)
+                    .then(onStatusMessage)
+                    .catch((e) => onStatusMessage(String(e)))
+                }
+                className="btn-cta px-4 py-2 rounded-lg text-xs font-semibold"
+                style={{ background: "var(--success)", color: "#000" }}
+              >
+                Скачать и установить
+              </button>
+            )}
+          </div>
           {updateInfo && (
             <div className="card-sub p-3 text-xs space-y-1">
               <div className="font-semibold">
                 Текущая: v{updateInfo.current_version} · Последняя: {updateInfo.latest_version}
               </div>
               <div style={{ color: "var(--muted)" }}>{updateInfo.release_notes}</div>
-              <a
-                href={updateInfo.download_url}
-                target="_blank"
-                rel="noreferrer"
-                className="underline inline-block"
+              <button
+                onClick={() =>
+                  api
+                    .openExternalUrl(updateInfo.download_url)
+                    .catch(() => window.open(updateInfo.download_url, "_blank"))
+                }
+                className="underline text-left"
                 style={{ color: "var(--primary)" }}
               >
                 {updateInfo.download_url}
-              </a>
+              </button>
             </div>
           )}
         </div>

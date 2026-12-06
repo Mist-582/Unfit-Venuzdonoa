@@ -23,7 +23,9 @@ use threat_db::cloud::{
     CloudLookupResult,
 };
 use threat_db::feeds::{default_verified_feeds, FeedDescriptor, FeedUpdateReport};
-use threat_db::updater::{check_app_update, UpdateCheckResult};
+use threat_db::updater::{
+    check_app_update, download_and_apply_windows_update, AutoUpdateConfig, UpdateCheckResult,
+};
 use threat_db::{DbStats, UrlReputation};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +49,7 @@ pub struct AppOverview {
 pub struct AppState {
     pub engine: Arc<AntivirusEngine>,
     pub cloud_keys: Arc<RwLock<CloudApiKeys>>,
+    pub update_config: Arc<RwLock<AutoUpdateConfig>>,
 }
 
 #[tauri::command]
@@ -523,6 +526,48 @@ fn open_windows_security() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    hardening::open_external_url(&url).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_auto_update_config(state: State<'_, AppState>) -> AutoUpdateConfig {
+    state
+        .update_config
+        .read()
+        .map(|c| c.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_auto_update_config(
+    state: State<'_, AppState>,
+    config: AutoUpdateConfig,
+) -> Result<AutoUpdateConfig, String> {
+    config.save().map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.update_config.write() {
+        *guard = config.clone();
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    download_url: String,
+) -> Result<String, String> {
+    let msg = download_and_apply_windows_update(&download_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let app_ref = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+        app_ref.exit(0);
+    });
+    Ok(msg)
+}
+
+#[tauri::command]
 fn run_asm_benchmark() -> serde_json::Value {
     let caps = engine_asm::detect_cpu_capabilities();
     let buf: Vec<u8> = (0..(16 * 1024 * 1024usize))
@@ -549,14 +594,81 @@ fn run_asm_benchmark() -> serde_json::Value {
 
 pub fn run() {
     let engine = Arc::new(AntivirusEngine::new());
+    let update_cfg = Arc::new(RwLock::new(AutoUpdateConfig::load()));
     let app_state = AppState {
-        engine,
+        engine: Arc::clone(&engine),
         cloud_keys: Arc::new(RwLock::new(CloudApiKeys::default())),
+        update_config: Arc::clone(&update_cfg),
     };
+
+    let bg_engine = Arc::clone(&engine);
+    let bg_cfg_db = Arc::clone(&update_cfg);
+    let bg_cfg_app = Arc::clone(&update_cfg);
 
     tauri::Builder::default()
         .manage(app_state)
-        .setup(|app| {
+        .setup(move |app| {
+            // Background Threat DB Auto-Updater
+            let app_db = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                loop {
+                    let cfg = bg_cfg_db.read().map(|c| c.clone()).unwrap_or_default();
+                    if cfg.auto_db_update {
+                        let needs_sync = {
+                            bg_engine
+                                .db
+                                .read()
+                                .ok()
+                                .map(|d| match d.last_updated.as_deref() {
+                                    None => true,
+                                    Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
+                                        .map(|dt| {
+                                            let age_hrs = (chrono::Utc::now()
+                                                - dt.with_timezone(&chrono::Utc))
+                                            .num_hours();
+                                            age_hrs >= (cfg.db_interval_hours.max(1) as i64)
+                                        })
+                                        .unwrap_or(true),
+                                })
+                                .unwrap_or(false)
+                        };
+                        if needs_sync {
+                            let maybe_clone = bg_engine.db.read().ok().map(|d| d.clone());
+                            if let Some(mut db_clone) = maybe_clone {
+                                if let Ok(report) = db_clone.update_from_feeds().await {
+                                    if let Ok(mut w) = bg_engine.db.write() {
+                                        *w = db_clone;
+                                    }
+                                    bg_engine.reload_yara();
+                                    let _ = app_db.emit("db-auto-updated", &report);
+                                }
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1800)).await;
+                }
+            });
+
+            // Background App Update Checker
+            let app_upd = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                loop {
+                    let cfg = bg_cfg_app.read().map(|c| c.clone()).unwrap_or_default();
+                    if cfg.auto_app_check {
+                        if let Ok(res) =
+                            check_app_update(APP_VERSION, cfg.custom_server_url.as_deref()).await
+                        {
+                            if res.update_available {
+                                let _ = app_upd.emit("app-update-available", &res);
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(43200)).await;
+                }
+            });
+
             let open_i = MenuItem::with_id(app, "open", "Open Unfit Venuzdonoa", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_i, &quit_i])?;
@@ -633,6 +745,10 @@ pub fn run() {
             configure_defender_exclusions,
             toggle_elevated_autostart,
             open_windows_security,
+            open_external_url,
+            get_auto_update_config,
+            set_auto_update_config,
+            download_and_install_update,
             list_exclusions,
             add_exclusion,
             remove_exclusion,

@@ -317,8 +317,11 @@ fn run_powershell_hidden(script: &str) -> Result<String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let wrapped = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {script}"
+    );
     let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &wrapped])
         .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if out.status.success() {
@@ -420,41 +423,7 @@ pub fn add_defender_exclusions() -> Result<String> {
             .collect::<Vec<_>>()
             .join(",");
 
-        let script = format!(
-            r#"$svc = Get-Service WinDefend -ErrorAction SilentlyContinue
-if (-not $svc -or $svc.Status -ne 'Running') {{
-    Write-Output "DEFENDER_INACTIVE"
-    exit 0
-}}
-$paths = @({paths_ps})
-$procs = @('Unfit-Venuzdonoa.exe','Unfit-Venuzdonoa-College.exe','unfit-cli.exe','Unfit-Zapret.exe','winws.exe','winws2.exe')
-$added = 0
-$errs = @()
-foreach ($p in $paths) {{
-    if (Test-Path -LiteralPath $p) {{
-        try {{ Add-MpPreference -ExclusionPath $p -ErrorAction Stop; $added++ }}
-        catch {{ $errs += $_.Exception.Message }}
-    }}
-}}
-foreach ($pr in $procs) {{
-    try {{ Add-MpPreference -ExclusionProcess $pr -ErrorAction Stop }}
-    catch {{}}
-}}
-$cur = (Get-MpPreference -ErrorAction SilentlyContinue).ExclusionPath
-$verified = 0
-if ($cur) {{
-    foreach ($p in $paths) {{
-        if ($cur -contains $p) {{ $verified++ }}
-    }}
-}}
-if ($verified -gt 0 -or $added -gt 0) {{
-    Write-Output "OK:$added:$verified"
-}} else {{
-    $msg = ($errs | Select-Object -Unique) -join '; '
-    Write-Error "Не удалось добавить исключения Defender ($msg)"
-    exit 1
-}}"#
-        );
+        let script = build_defender_exclusions_script(&paths_ps);
 
         let out = run_powershell_hidden(&script)?;
         if out.trim() == "DEFENDER_INACTIVE" {
@@ -535,9 +504,75 @@ pub fn open_windows_security_settings() -> Result<()> {
     }
 }
 
+pub fn open_external_url(url: &str) -> Result<()> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err(anyhow!("Only http/https URLs are permitted"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(0x0800_0000)
+            .spawn()?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        Err(anyhow!("URL launch only implemented on Windows"))
+    }
+}
+
+pub fn build_defender_exclusions_script(paths_ps: &str) -> String {
+    format!(
+        r#"$svc = Get-Service WinDefend -ErrorAction SilentlyContinue
+if (-not $svc -or $svc.Status -ne 'Running') {{
+    Write-Output "DEFENDER_INACTIVE"
+    exit 0
+}}
+$paths = @({paths_ps})
+$procs = @('Unfit-Venuzdonoa.exe','Unfit-Venuzdonoa-College.exe','unfit-cli.exe','Unfit-Zapret.exe','winws.exe','winws2.exe')
+$added = 0
+$errs = @()
+foreach ($p in $paths) {{
+    if (Test-Path -LiteralPath $p) {{
+        try {{ Add-MpPreference -ExclusionPath $p -ErrorAction Stop; $added++ }}
+        catch {{ $errs += $_.Exception.Message }}
+    }}
+}}
+foreach ($pr in $procs) {{
+    try {{ Add-MpPreference -ExclusionProcess $pr -ErrorAction Stop }}
+    catch {{}}
+}}
+$cur = (Get-MpPreference -ErrorAction SilentlyContinue).ExclusionPath
+$verified = 0
+if ($cur) {{
+    foreach ($p in $paths) {{
+        if ($cur -contains $p) {{ $verified++ }}
+    }}
+}}
+if ($verified -gt 0 -or $added -gt 0) {{
+    Write-Output "OK|$added|$verified"
+}} else {{
+    $msg = ($errs | Select-Object -Unique) -join '; '
+    Write-Error "Не удалось добавить исключения Defender ($msg)"
+    exit 1
+}}"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_defender_script_has_no_colon_var_bug() {
+        let s = build_defender_exclusions_script(r"'C:\UnfitZapret'");
+        assert!(!s.contains("$added:"));
+        assert!(!s.contains("$verified:"));
+        assert!(s.contains("OK|$added|$verified"));
+    }
 
     #[test]
     fn test_shred_file_deletes_and_reports() {

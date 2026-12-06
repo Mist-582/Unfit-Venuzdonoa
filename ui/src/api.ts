@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppOverview,
+  AutoUpdateConfig,
   AutorunEntry,
   CloudLookupResult,
   EcoConfig,
@@ -127,6 +128,14 @@ export const api = {
   toggleElevatedAutostart: (enabled: boolean) =>
     invoke<boolean>("toggle_elevated_autostart", { enabled }),
   openWindowsSecurity: () => invoke<void>("open_windows_security"),
+  openExternalUrl: (url: string) =>
+    invoke<void>("open_external_url", { url }),
+  getAutoUpdateConfig: () =>
+    invoke<AutoUpdateConfig>("get_auto_update_config"),
+  setAutoUpdateConfig: (config: AutoUpdateConfig) =>
+    invoke<AutoUpdateConfig>("set_auto_update_config", { config }),
+  downloadAndInstallUpdate: (downloadUrl: string) =>
+    invoke<string>("download_and_install_update", { downloadUrl }),
 
   listExclusions: () => invoke<ExclusionItem[]>("list_exclusions"),
   addExclusion: (value: string) =>
@@ -151,4 +160,8 @@ export const api = {
     listen<ThreatFinding>("threat-detected", (e) => cb(e.payload)),
   onRansomwareAlert: (cb: (a: RansomwareAlert) => void): Promise<UnlistenFn> =>
     listen<RansomwareAlert>("ransomware-alert", (e) => cb(e.payload)),
+  onDbAutoUpdated: (cb: (r: FeedUpdateReport) => void): Promise<UnlistenFn> =>
+    listen<FeedUpdateReport>("db-auto-updated", (e) => cb(e.payload)),
+  onAppUpdateAvailable: (cb: (u: UpdateCheckResult) => void): Promise<UnlistenFn> =>
+    listen<UpdateCheckResult>("app-update-available", (e) => cb(e.payload)),
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
+  HeartHandshake,
   LayoutDashboard,
   Lock,
   ScanSearch,
@@ -20,6 +21,7 @@ import type {
   ThemeId,
   ThreatFinding,
 } from "./types";
+import { AboutView } from "./views/AboutView";
 import { DashboardView } from "./views/DashboardView";
 import { GuardView } from "./views/GuardView";
 import { QuarantineView } from "./views/QuarantineView";
@@ -43,6 +45,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode }[] = [
   { id: "quarantine", label: "Карантин", icon: <Lock className="w-4 h-4" /> },
   { id: "toolkit", label: "Инструменты", icon: <Wrench className="w-4 h-4" /> },
   { id: "settings", label: "Настройки", icon: <Settings className="w-4 h-4" /> },
+  { id: "about", label: "Об авторе", icon: <HeartHandshake className="w-4 h-4" /> },
 ];
 
 export default function App() {
@@ -82,6 +85,8 @@ export default function App() {
     let unlistenProgress: (() => void) | undefined;
     let unlistenThreat: (() => void) | undefined;
     let unlistenRansom: (() => void) | undefined;
+    let unlistenDbAuto: (() => void) | undefined;
+    let unlistenAppUpd: (() => void) | undefined;
 
     api.onScanProgress((p) => setScanProgress(p)).then((u) => (unlistenProgress = u));
     api
@@ -96,11 +101,28 @@ export default function App() {
         refreshOverview();
       })
       .then((u) => (unlistenRansom = u));
+    api
+      .onDbAutoUpdated((r) => {
+        showToast(
+          `База угроз автообновлена: ${r.total_hashes} хешей, ${r.total_domains} доменов`
+        );
+        refreshOverview();
+      })
+      .then((u) => (unlistenDbAuto = u));
+    api
+      .onAppUpdateAvailable((u) => {
+        showToast(
+          `Доступно обновление ${u.latest_version}! Откройте «Об авторе» для установки.`
+        );
+      })
+      .then((u) => (unlistenAppUpd = u));
 
     return () => {
       unlistenProgress?.();
       unlistenThreat?.();
       unlistenRansom?.();
+      unlistenDbAuto?.();
+      unlistenAppUpd?.();
     };
   }, []);
 
@@ -395,6 +417,9 @@ export default function App() {
                   onRefreshOverview={refreshOverview}
                   onStatusMessage={showToast}
                 />
+              )}
+              {tab === "about" && (
+                <AboutView overview={overview} onStatusMessage={showToast} />
               )}
             </motion.div>
           </AnimatePresence>

@@ -102,6 +102,13 @@ cargo build --release -p unfit-venuzdonoa
 
 ---
 
-## 👤 Автор
+## 👤 Автор и ссылки
 
 Разработано **[Mist-582](https://github.com/Mist-582)** под лицензией [MIT](LICENSE).
+
+- **GitHub**: https://github.com/Mist-582
+- **Telegram**: https://t.me/mist_582
+- **Канал (@UnfitShop)**: https://t.me/UnfitShop
+- **Discord**: https://discord.gg/8RwY28XkY3
+- **Unfit-Zapret**: https://github.com/Mist-582/Unfit-Zapret
+- **Unfit VPN Bot**: https://t.me/UnfitShopVPN_BOT

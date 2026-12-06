@@ -11,7 +11,8 @@ export type NavTab =
   | "guard"
   | "quarantine"
   | "toolkit"
-  | "settings";
+  | "settings"
+  | "about";
 
 export interface CpuCapabilities {
   arch: string;
@@ -228,11 +229,19 @@ export interface ExclusionItem {
   note: string;
 }
 
+export interface AutoUpdateConfig {
+  auto_db_update: boolean;
+  db_interval_hours: number;
+  auto_app_check: boolean;
+  custom_server_url?: string | null;
+}
+
 export interface UpdateCheckResult {
   current_version: string;
   latest_version: string;
   update_available: boolean;
   release_notes: string;
   download_url: string;
+  is_direct_exe: boolean;
   source: string;
 }
