@@ -1,0 +1,33 @@
+[package]
+name = "engine-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Multi-engine antivirus core: AI heuristics, YARA, PE/ELF analysis, real-time & ransomware shields, AES-256-GCM quarantine"
+
+[dependencies]
+aes-gcm = { workspace = true }
+anyhow = { workspace = true }
+boreal = { workspace = true }
+chrono = { workspace = true }
+engine-asm = { path = "../engine-asm" }
+goblin = { workspace = true }
+hex = { workspace = true }
+md-5 = { workspace = true }
+memmap2 = { workspace = true }
+notify = { workspace = true }
+rand = { workspace = true }
+rayon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sysinfo = { workspace = true }
+thiserror = { workspace = true }
+threat-db = { path = "../threat-db" }
+uuid = { workspace = true }
+walkdir = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = { workspace = true }
+windows-sys = { workspace = true }

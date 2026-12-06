@@ -1,0 +1,497 @@
+//! Multi-Engine Malware Scanner combining:
+//! 1) SHA-256 / MD5 exact signature lookup (`threat-db`)
+//! 2) Pure-Rust YARA scanning (`boreal`)
+//! 3) Hardware-accelerated ASM/SIMD entropy & XOR scan (`engine-asm`)
+//! 4) Goblin PE/ELF structural heuristics + 28-feature AI model (`ai_engine`)
+
+use crate::ai_engine::{analyze_with_ai, ThreatVerdict};
+use crate::quarantine;
+use anyhow::Result;
+use boreal::{Compiler, Scanner as YaraScanner};
+use chrono::Utc;
+use md5::Md5;
+use memmap2::Mmap;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+use threat_db::{downloaded_yara_dir, ThreatDatabase};
+use walkdir::WalkDir;
+
+const MAX_SCAN_FILE_BYTES: u64 = 128 * 1024 * 1024; // 128 MB cap per file for weak-PC safety
+
+const EMBEDDED_EICAR_YARA: &str = include_str!("../../../rules/eicar_and_tests.yar");
+const EMBEDDED_RANSOM_YARA: &str = include_str!("../../../rules/ransomware_heuristics.yar");
+const EMBEDDED_TROJAN_YARA: &str = include_str!("../../../rules/trojans_and_stealers.yar");
+const EMBEDDED_SCRIPT_YARA: &str = include_str!("../../../rules/suspicious_scripts.yar");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanMode {
+    Quick,
+    Full,
+    Custom,
+    SingleFile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EcoConfig {
+    pub eco_mode: bool,
+    pub game_mode: bool,
+    pub max_threads: usize,
+    pub skip_files_over_mb: u64,
+}
+
+impl Default for EcoConfig {
+    fn default() -> Self {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        Self {
+            eco_mode: true,
+            game_mode: false,
+            max_threads: (cores / 2).max(1).min(6),
+            skip_files_over_mb: 128,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThreatFinding {
+    pub file_path: String,
+    pub file_name: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub verdict: ThreatVerdict,
+    pub detection_engine: String,
+    pub threat_name: String,
+    pub ai_score: f32,
+    pub entropy: f64,
+    pub yara_matches: Vec<String>,
+    pub reasons: Vec<String>,
+    pub auto_quarantined: bool,
+    pub detected_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanProgress {
+    pub scanned_files: usize,
+    pub total_files: usize,
+    pub bytes_scanned: u64,
+    pub threats_found: usize,
+    pub current_file: String,
+    pub speed_mb_s: f64,
+    pub finished: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanSummary {
+    pub mode: ScanMode,
+    pub scanned_files: usize,
+    pub bytes_scanned: u64,
+    pub duration_ms: u128,
+    pub throughput_mb_s: f64,
+    pub threats: Vec<ThreatFinding>,
+    pub cancelled: bool,
+}
+
+pub struct CompiledYara {
+    pub scanner: YaraScanner,
+    pub loaded_rule_files: usize,
+    pub skipped_rule_files: usize,
+}
+
+/// Compile embedded rules + any synced `.yar` rules from `%LOCALAPPDATA%\UnfitVenuzdonoa\rules\`.
+pub fn compile_yara_scanner() -> CompiledYara {
+    let mut compiler = Compiler::new();
+    let mut loaded = 0usize;
+    let mut skipped = 0usize;
+
+    for (name, src) in [
+        ("embedded_eicar", EMBEDDED_EICAR_YARA),
+        ("embedded_ransom", EMBEDDED_RANSOM_YARA),
+        ("embedded_trojan", EMBEDDED_TROJAN_YARA),
+        ("embedded_script", EMBEDDED_SCRIPT_YARA),
+    ] {
+        if compiler.add_rules_str(src).is_ok() {
+            loaded += 1;
+        } else {
+            skipped += 1;
+            let _ = name;
+        }
+    }
+
+    // Load workspace rules/ if present in dev runs, plus downloaded feeds dir
+    for dir in [PathBuf::from("rules"), downloaded_yara_dir()] {
+        if dir.is_dir() {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let is_yar = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("yar") || e.eq_ignore_ascii_case("yara"))
+                        .unwrap_or(false);
+                    if !is_yar {
+                        continue;
+                    }
+                    // Skip embedded ones when scanning local rules/ folder to avoid duplicate rule name errors
+                    if dir == PathBuf::from("rules")
+                        && matches!(
+                            p.file_name().and_then(|n| n.to_str()),
+                            Some(
+                                "eicar_and_tests.yar"
+                                    | "ransomware_heuristics.yar"
+                                    | "trojans_and_stealers.yar"
+                                    | "suspicious_scripts.yar"
+                            )
+                        )
+                    {
+                        continue;
+                    }
+                    if let Ok(content) = fs::read_to_string(&p) {
+                        if compiler.add_rules_str(&content).is_ok() {
+                            loaded += 1;
+                        } else {
+                            skipped += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    CompiledYara {
+        scanner: compiler.finalize(),
+        loaded_rule_files: loaded,
+        skipped_rule_files: skipped,
+    }
+}
+
+/// Scan a single file synchronously across Hash DB, YARA (`boreal`), ASM/SIMD, and AI engine.
+pub fn scan_single_file(
+    path: &Path,
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    max_file_bytes: u64,
+    auto_quarantine: bool,
+) -> Option<ThreatFinding> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let size = meta.len();
+    if size == 0 || size > max_file_bytes {
+        return None;
+    }
+
+    // Never scan our own quarantine vault
+    let norm = path.to_string_lossy().to_ascii_lowercase();
+    if norm.contains("\\unfitvenuzdonoa\\quarantine") || norm.ends_with(".uvq") {
+        return None;
+    }
+
+    // Zero-copy mmap for files >= 4KB, standard read for tiny files
+    let file = File::open(path).ok()?;
+    let owned_buf;
+    let mmap_holder;
+    let data: &[u8] = if size >= 4096 {
+        if let Ok(m) = unsafe { Mmap::map(&file) } {
+            mmap_holder = Some(m);
+            mmap_holder.as_ref().unwrap()
+        } else {
+            drop(file);
+            owned_buf = fs::read(path).ok()?;
+            &owned_buf
+        }
+    } else {
+        drop(file);
+        owned_buf = fs::read(path).ok()?;
+        &owned_buf
+    };
+
+    scan_bytes(path, data, db, yara, auto_quarantine)
+}
+
+/// Scan an in-memory byte slice across Hash DB, YARA (`boreal`), ASM/SIMD, and AI engine.
+pub fn scan_bytes(
+    path: &Path,
+    data: &[u8],
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    auto_quarantine: bool,
+) -> Option<ThreatFinding> {
+    if data.is_empty() {
+        return None;
+    }
+    let size = data.len() as u64;
+
+    let sha256_hex = hex::encode(Sha256::digest(data));
+    let md5_hex = hex::encode(Md5::digest(data));
+
+    let hash_hit = db.check_hash(&sha256_hex, Some(&md5_hex));
+
+    let mut yara_matches = Vec::new();
+    if let Ok(res) = yara.scan_mem(data) {
+        for r in res.rules {
+            yara_matches.push(r.name.to_string());
+        }
+    }
+
+    let ai = analyze_with_ai(path, data);
+
+    let (verdict, engine, threat_name, mut reasons) = if let Some(sig_name) = hash_hit {
+        let mut r = ai.reasons;
+        r.insert(0, format!("Exact cryptographic hash match: {sig_name}"));
+        (ThreatVerdict::Malicious, "Signature Hash DB", sig_name, r)
+    } else if !yara_matches.is_empty() {
+        let mut r = ai.reasons;
+        r.insert(0, format!("YARA rule match: {}", yara_matches.join(", ")));
+        (
+            ThreatVerdict::Malicious,
+            "YARA-Boreal Engine",
+            yara_matches[0].clone(),
+            r,
+        )
+    } else if ai.verdict != ThreatVerdict::Clean {
+        let name = if ai.verdict == ThreatVerdict::Malicious {
+            format!("AI.Heuristic.{}.High", ai.file_type)
+        } else {
+            format!("AI.Heuristic.{}.Suspicious", ai.file_type)
+        };
+        (ai.verdict, "AI Zero-Day + ASM/SIMD", name, ai.reasons)
+    } else {
+        return None;
+    };
+
+    if reasons.is_empty() {
+        reasons.push("Flagged by static multi-engine pipeline".into());
+    }
+
+    let mut quarantined = false;
+    if auto_quarantine && verdict == ThreatVerdict::Malicious {
+        if quarantine::quarantine_file(path, &threat_name, ai.ai_score).is_ok() {
+            quarantined = true;
+        }
+    }
+
+    Some(ThreatFinding {
+        file_path: path.to_string_lossy().to_string(),
+        file_name: path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string(),
+        sha256: sha256_hex,
+        size_bytes: size,
+        verdict,
+        detection_engine: engine.to_string(),
+        threat_name,
+        ai_score: ai.ai_score.max(if verdict == ThreatVerdict::Malicious { 95.0 } else { 45.0 }),
+        entropy: ai.entropy,
+        yara_matches,
+        reasons,
+        auto_quarantined: quarantined,
+        detected_at: Utc::now().to_rfc3339(),
+    })
+}
+
+pub fn quick_scan_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for env_key in ["USERPROFILE", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let p = PathBuf::from(val);
+            if env_key == "USERPROFILE" {
+                for sub in ["Downloads", "Desktop", "Documents"] {
+                    let sp = p.join(sub);
+                    if sp.exists() {
+                        paths.push(sp);
+                    }
+                }
+            } else if p.exists() {
+                paths.push(p);
+            }
+        }
+    }
+    if paths.is_empty() {
+        paths.push(std::env::temp_dir());
+    }
+    paths
+}
+
+pub fn full_scan_paths() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut drives = Vec::new();
+        for letter in b'C'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", letter as char));
+            if root.exists() {
+                drives.push(root);
+            }
+        }
+        if !drives.is_empty() {
+            return drives;
+        }
+    }
+    vec![PathBuf::from("/")]
+}
+
+fn should_skip_dir(path: &Path) -> bool {
+    let s = path.to_string_lossy().to_ascii_lowercase();
+    s.contains("\\windows\\winsxs")
+        || s.contains("\\$recycle.bin")
+        || s.contains("\\system volume information")
+        || s.contains("\\unfitvenuzdonoa\\quarantine")
+        || s.ends_with("\\.git")
+        || s.ends_with("\\node_modules")
+        || s.ends_with("\\target")
+}
+
+/// Run a multi-threaded (Eco-Core capped) scan across target paths with live progress callback.
+pub fn run_scan<F>(
+    mode: ScanMode,
+    targets: Vec<PathBuf>,
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    eco: &EcoConfig,
+    auto_quarantine: bool,
+    cancel_flag: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> Result<ScanSummary>
+where
+    F: FnMut(ScanProgress) + Send,
+{
+    let start = Instant::now();
+    let max_bytes = eco
+        .skip_files_over_mb
+        .saturating_mul(1024 * 1024)
+        .clamp(1024 * 1024, MAX_SCAN_FILE_BYTES);
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    for target in targets {
+        if cancel_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        if target.is_file() {
+            files.push(target);
+        } else if target.is_dir() {
+            let max_depth = match mode {
+                ScanMode::Quick => 4,
+                _ => 64,
+            };
+            let walker = WalkDir::new(&target)
+                .max_depth(max_depth)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| !e.file_type().is_dir() || !should_skip_dir(e.path()));
+
+            for entry in walker.flatten() {
+                if entry.file_type().is_file() {
+                    files.push(entry.into_path());
+                }
+            }
+        }
+    }
+
+    let total_files = files.len();
+    let scanned_files = Arc::new(AtomicUsize::new(0));
+    let bytes_scanned = Arc::new(AtomicU64::new(0));
+    let threats_found = Arc::new(AtomicUsize::new(0));
+
+    let num_threads = if eco.eco_mode {
+        eco.max_threads.max(1)
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+    };
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(num_threads)
+        .build()?;
+
+    let (tx, rx) = std::sync::mpsc::channel::<(String, Option<ThreatFinding>, u64)>();
+
+    let sf_clone = Arc::clone(&scanned_files);
+    let bs_clone = Arc::clone(&bytes_scanned);
+    let tf_clone = Arc::clone(&threats_found);
+    let cancel_clone = Arc::clone(&cancel_flag);
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            pool.install(|| {
+                files.par_iter().for_each(|path| {
+                    if cancel_clone.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                    let finding = scan_single_file(path, db, yara, max_bytes, auto_quarantine);
+                    sf_clone.fetch_add(1, Ordering::Relaxed);
+                    bs_clone.fetch_add(size.min(max_bytes), Ordering::Relaxed);
+                    if finding.is_some() {
+                        tf_clone.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let _ = tx.send((path.to_string_lossy().to_string(), finding, size));
+                });
+            });
+            drop(tx);
+        });
+
+        let mut threats = Vec::new();
+        let mut last_emit = Instant::now();
+
+        for (cur_path, finding, _) in rx {
+            if let Some(f) = finding {
+                threats.push(f);
+            }
+            if last_emit.elapsed().as_millis() >= 90 {
+                let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
+                let b = bytes_scanned.load(Ordering::Relaxed);
+                on_progress(ScanProgress {
+                    scanned_files: scanned_files.load(Ordering::Relaxed),
+                    total_files,
+                    bytes_scanned: b,
+                    threats_found: threats_found.load(Ordering::Relaxed),
+                    current_file: cur_path,
+                    speed_mb_s: (b as f64 / (1024.0 * 1024.0)) / elapsed_s,
+                    finished: false,
+                    cancelled: cancel_flag.load(Ordering::Relaxed),
+                });
+                last_emit = Instant::now();
+            }
+        }
+
+        let elapsed_ms = start.elapsed().as_millis();
+        let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
+        let final_bytes = bytes_scanned.load(Ordering::Relaxed);
+        let final_scanned = scanned_files.load(Ordering::Relaxed);
+        let cancelled = cancel_flag.load(Ordering::Relaxed);
+        let throughput = (final_bytes as f64 / (1024.0 * 1024.0)) / elapsed_s;
+
+        on_progress(ScanProgress {
+            scanned_files: final_scanned,
+            total_files,
+            bytes_scanned: final_bytes,
+            threats_found: threats.len(),
+            current_file: "Scan Complete".into(),
+            speed_mb_s: throughput,
+            finished: true,
+            cancelled,
+        });
+
+        Ok(ScanSummary {
+            mode,
+            scanned_files: final_scanned,
+            bytes_scanned: final_bytes,
+            duration_ms: elapsed_ms,
+            throughput_mb_s: throughput,
+            threats,
+            cancelled,
+        })
+    })
+}

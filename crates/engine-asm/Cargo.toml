@@ -1,0 +1,10 @@
+[package]
+name = "engine-asm"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Hardware-accelerated x86_64 inline assembly and AVX2 SIMD kernels for Unfit Venuzdonoa"
+
+[dependencies]
+serde = { workspace = true }

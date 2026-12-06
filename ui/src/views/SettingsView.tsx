@@ -1,0 +1,358 @@
+import React, { useEffect, useState } from "react";
+import { Cloud, Download, Palette, RefreshCw, Server, UserCheck } from "lucide-react";
+import { api } from "../api";
+import type {
+  AppOverview,
+  EcoConfig,
+  FeedDescriptor,
+  FeedUpdateReport,
+  ThemeId,
+  UpdateCheckResult,
+} from "../types";
+
+interface Props {
+  theme: ThemeId;
+  onChangeTheme: (t: ThemeId) => void;
+  overview: AppOverview;
+  onSaveEco: (eco: EcoConfig) => Promise<void>;
+  onRefreshOverview: () => void;
+  onStatusMessage: (msg: string) => void;
+}
+
+const THEMES: { id: ThemeId; name: string; desc: string; colors: [string, string, string] }[] = [
+  {
+    id: "venuzdonoa",
+    name: "Venuzdonoa (Владыка Демонов)",
+    desc: "Обсидиановая бездна, кровавый багрянец и фиолетовая магия Дельзогейда",
+    colors: ["#07050a", "#e11d48", "#8b5cf6"],
+  },
+  {
+    id: "delzogade",
+    name: "Delzogade Royal (Королевский Замок)",
+    desc: "Полуночный синий, императорское золото и серебро",
+    colors: ["#070b14", "#f59e0b", "#38bdf8"],
+  },
+  {
+    id: "cyber-sentinel",
+    name: "Cyber Sentinel (Матрица)",
+    desc: "Терминальный черный и неоновый изумруд киберзащиты",
+    colors: ["#030604", "#00ff41", "#06b6d4"],
+  },
+  {
+    id: "arctic-minimal",
+    name: "Arctic Light (Светлая)",
+    desc: "Чистая светлая тема с высоким контрастом для дневной работы",
+    colors: ["#f4f7fb", "#4338ca", "#0284c7"],
+  },
+];
+
+export const SettingsView: React.FC<Props> = ({
+  theme,
+  onChangeTheme,
+  overview,
+  onSaveEco,
+  onRefreshOverview,
+  onStatusMessage,
+}) => {
+  const [eco, setEco] = useState<EcoConfig>(overview.eco);
+  const [feeds, setFeeds] = useState<FeedDescriptor[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const [syncReport, setSyncReport] = useState<FeedUpdateReport | null>(null);
+  const [customServer, setCustomServer] = useState("");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [kasperskyKey, setKasperskyKey] = useState("");
+  const [vtKey, setVtKey] = useState("");
+  const [mbKey, setMbKey] = useState("");
+
+  useEffect(() => {
+    api.getFeedsCatalog().then(setFeeds).catch(() => {});
+  }, []);
+
+  const handleSyncDb = async () => {
+    setSyncing(true);
+    try {
+      const rep = await api.updateThreatDb();
+      setSyncReport(rep);
+      onStatusMessage(
+        `База обновлена: ${rep.total_hashes} хешей, ${rep.total_domains} доменов, ${rep.total_ips} C2 IP.`
+      );
+      onRefreshOverview();
+    } catch (e) {
+      onStatusMessage(String(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleCheckAppUpdate = async () => {
+    try {
+      const res = await api.checkUpdates(customServer.trim() || undefined);
+      setUpdateInfo(res);
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
+
+  const handleSaveCloudKeys = async () => {
+    try {
+      await api.setCloudKeys({
+        kaspersky_opentip: kasperskyKey.trim() || undefined,
+        virustotal: vtKey.trim() || undefined,
+        malwarebazaar: mbKey.trim() || undefined,
+      });
+      onStatusMessage("API-ключи облачной разведки сохранены в сессии.");
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Theme Selector */}
+      <div className="card-panel p-5 space-y-3">
+        <h2 className="font-display text-lg font-bold flex items-center gap-2">
+          <Palette className="w-5 h-5" style={{ color: "var(--primary)" }} />
+          Оформление интерфейса (4 темы)
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {THEMES.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => onChangeTheme(t.id)}
+              className="card-sub p-4 text-left flex items-center justify-between gap-3 transition-all"
+              style={{
+                borderColor: theme === t.id ? "var(--primary)" : "var(--border)",
+                boxShadow: theme === t.id ? "0 0 0 1px var(--primary)" : "none",
+              }}
+            >
+              <div>
+                <div className="font-semibold text-sm">{t.name}</div>
+                <div className="text-xs mt-0.5" style={{ color: "var(--muted)" }}>
+                  {t.desc}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {t.colors.map((c) => (
+                  <span
+                    key={c}
+                    className="w-4 h-4 rounded-full border"
+                    style={{ background: c, borderColor: "var(--border)" }}
+                  />
+                ))}
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Eco-Core Weak PC Settings */}
+      <div className="card-panel p-5 space-y-3">
+        <h3 className="font-semibold text-base">Eco-Core: Оптимизация под слабые ПК</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <label className="card-sub p-3 flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={eco.eco_mode}
+              onChange={(e) => setEco({ ...eco, eco_mode: e.target.checked })}
+            />
+            <span>Режим Eco-Core (щадящий CPU)</span>
+          </label>
+          <label className="card-sub p-3 flex items-center gap-2">
+            <span>Макс. потоков:</span>
+            <input
+              type="number"
+              min={1}
+              max={32}
+              value={eco.max_threads}
+              onChange={(e) => setEco({ ...eco, max_threads: Number(e.target.value) || 1 })}
+              className="w-16 px-2 py-1 rounded card-panel font-mono"
+            />
+          </label>
+          <label className="card-sub p-3 flex items-center gap-2">
+            <span>Пропуск файлов &gt; (MB):</span>
+            <input
+              type="number"
+              min={8}
+              max={512}
+              value={eco.skip_files_over_mb}
+              onChange={(e) =>
+                setEco({ ...eco, skip_files_over_mb: Number(e.target.value) || 64 })
+              }
+              className="w-20 px-2 py-1 rounded card-panel font-mono"
+            />
+          </label>
+        </div>
+        <button
+          onClick={() => onSaveEco(eco)}
+          className="px-4 py-2 rounded-lg text-xs font-semibold"
+          style={{ background: "var(--primary)", color: "#fff" }}
+        >
+          Сохранить параметры Eco-Core
+        </button>
+      </div>
+
+      {/* Threat DB Sync */}
+      <div className="card-panel p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-semibold text-base flex items-center gap-2">
+              <RefreshCw className="w-4 h-4" style={{ color: "var(--primary)" }} />
+              База угроз из проверенных открытых источников
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: "var(--muted)" }}>
+              Последнее обновление: {overview.db_stats.last_updated || "Встроенная стартовая база"}
+            </p>
+          </div>
+          <button
+            disabled={syncing}
+            onClick={handleSyncDb}
+            className="px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+            style={{ background: "var(--primary)", color: "#fff" }}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+            {syncing ? "Синхронизация..." : "Обновить базу угроз"}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+          {feeds.map((f) => (
+            <div key={f.id} className="card-sub px-3 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold truncate">{f.name}</div>
+                <div className="text-[11px] truncate" style={{ color: "var(--muted)" }}>
+                  {f.source_org}
+                </div>
+              </div>
+              <span className="font-mono uppercase px-1.5 py-0.5 rounded" style={{ background: "var(--surface)" }}>
+                {f.kind}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {syncReport && (
+          <div className="card-sub p-3 text-xs space-y-1">
+            <div className="font-semibold" style={{ color: "var(--success)" }}>
+              Синхронизация завершена: {syncReport.total_hashes} хешей · {syncReport.total_domains} доменов ·{" "}
+              {syncReport.total_ips} C2 IP · {syncReport.yara_files_saved} YARA файлов
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Cloud API Keys + Self Updater */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="card-panel p-5 space-y-3">
+          <h3 className="font-semibold text-base flex items-center gap-2">
+            <Cloud className="w-4 h-4" style={{ color: "var(--secondary)" }} />
+            API ключи облачной разведки (Опционально)
+          </h3>
+          <input
+            type="password"
+            value={kasperskyKey}
+            onChange={(e) => setKasperskyKey(e.target.value)}
+            placeholder="Kaspersky OpenTIP x-api-key"
+            className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+          />
+          <input
+            type="password"
+            value={vtKey}
+            onChange={(e) => setVtKey(e.target.value)}
+            placeholder="VirusTotal v3 x-apikey"
+            className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+          />
+          <input
+            type="password"
+            value={mbKey}
+            onChange={(e) => setMbKey(e.target.value)}
+            placeholder="abuse.ch MalwareBazaar Auth-Key"
+            className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+          />
+          <button
+            onClick={handleSaveCloudKeys}
+            className="px-4 py-2 rounded-lg text-xs font-semibold"
+            style={{ background: "var(--secondary)", color: "#fff" }}
+          >
+            Применить ключи
+          </button>
+        </div>
+
+        <div className="card-panel p-5 space-y-3">
+          <h3 className="font-semibold text-base flex items-center gap-2">
+            <Server className="w-4 h-4" style={{ color: "var(--primary)" }} />
+            Автообновление (GitHub или свой сервер)
+          </h3>
+          <input
+            type="text"
+            value={customServer}
+            onChange={(e) => setCustomServer(e.target.value)}
+            placeholder="Опционально: URL вашего сервера (пусто = GitHub Releases)"
+            className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+          />
+          <button
+            onClick={handleCheckAppUpdate}
+            className="px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+            style={{ background: "var(--primary)", color: "#fff" }}
+          >
+            <Download className="w-3.5 h-3.5" />
+            Проверить обновления
+          </button>
+          {updateInfo && (
+            <div className="card-sub p-3 text-xs space-y-1">
+              <div className="font-semibold">
+                Текущая: v{updateInfo.current_version} · Последняя: {updateInfo.latest_version}
+              </div>
+              <div style={{ color: "var(--muted)" }}>{updateInfo.release_notes}</div>
+              <a
+                href={updateInfo.download_url}
+                target="_blank"
+                rel="noreferrer"
+                className="underline inline-block"
+                style={{ color: "var(--primary)" }}
+              >
+                {updateInfo.download_url}
+              </a>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* About Author */}
+      <div className="card-panel p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <UserCheck className="w-6 h-6" style={{ color: "var(--primary)" }} />
+          <div>
+            <div className="font-display font-bold text-base">
+              Unfit Venuzdonoa · Автор: {overview.author_name}
+            </div>
+            <div className="text-xs" style={{ color: "var(--muted)" }}>
+              GitHub:{" "}
+              <a
+                href={overview.author_github}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+                style={{ color: "var(--primary)" }}
+              >
+                {overview.author_github}
+              </a>{" "}
+              · Репозиторий:{" "}
+              <a
+                href={overview.repo_url}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+                style={{ color: "var(--secondary)" }}
+              >
+                {overview.repo_url}
+              </a>
+            </div>
+          </div>
+        </div>
+        <span className="text-xs font-mono" style={{ color: "var(--muted)" }}>
+          MIT License · Rust + x86_64 ASM + Tauri v2
+        </span>
+      </div>
+    </div>
+  );
+};

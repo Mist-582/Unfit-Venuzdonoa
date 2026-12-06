@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  rust-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build Frontend
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Run Rust Workspace Tests
+        run: cargo test --workspace
+      - name: Build CLI & Desktop Release
+        run: cargo build --release -p unfit-cli -p unfit-venuzdonoa

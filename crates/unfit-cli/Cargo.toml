@@ -1,0 +1,16 @@
+[package]
+name = "unfit-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Headless low-RAM CLI scanner and updater for Unfit Venuzdonoa"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+engine-asm = { path = "../engine-asm" }
+engine-core = { path = "../engine-core" }
+serde_json = { workspace = true }
+threat-db = { path = "../threat-db" }
+tokio = { workspace = true }

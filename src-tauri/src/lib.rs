@@ -1,0 +1,564 @@
+use engine_core::hardening::{
+    self, AutorunEntry, CleanerReport, ShredReport, SystemHealth, UsbDriveInfo,
+};
+use engine_core::network_shield::{self, NetworkConnectionEntry, WebShieldStatus};
+use engine_core::process_guard::{self, ProcessEntry};
+use engine_core::quarantine::{self, QuarantineEntry};
+use engine_core::ransomware::RansomwareStatus;
+use engine_core::realtime::RealtimeEvent;
+use engine_core::scanner::{EcoConfig, ScanMode, ScanProgress, ScanSummary, ThreatFinding};
+use engine_core::{AntivirusEngine, APP_VERSION};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State,
+};
+use threat_db::cloud::{
+    query_kaspersky_opentip, query_malwarebazaar, query_virustotal, CloudApiKeys,
+    CloudLookupResult,
+};
+use threat_db::feeds::{default_verified_feeds, FeedDescriptor, FeedUpdateReport};
+use threat_db::updater::{check_app_update, UpdateCheckResult};
+use threat_db::{DbStats, UrlReputation};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppOverview {
+    pub version: String,
+    pub author_name: String,
+    pub author_github: String,
+    pub repo_url: String,
+    pub health: SystemHealth,
+    pub db_stats: DbStats,
+    pub yara_rule_files: usize,
+    pub realtime_active: bool,
+    pub auto_quarantine: bool,
+    pub ransomware_active: bool,
+    pub web_shield: WebShieldStatus,
+    pub eco: EcoConfig,
+    pub quarantine_count: usize,
+    pub recent_threats: Vec<ThreatFinding>,
+}
+
+pub struct AppState {
+    pub engine: Arc<AntivirusEngine>,
+    pub cloud_keys: Arc<RwLock<CloudApiKeys>>,
+}
+
+#[tauri::command]
+fn get_overview(state: State<'_, AppState>) -> Result<AppOverview, String> {
+    let health = hardening::get_system_health();
+    let db_stats = state
+        .engine
+        .db
+        .read()
+        .map_err(|_| "DB lock poisoned".to_string())?
+        .stats();
+    let yara_rule_files = *state
+        .engine
+        .yara_loaded_files
+        .read()
+        .map_err(|_| "YARA count lock poisoned".to_string())?;
+    let eco = state
+        .engine
+        .eco
+        .read()
+        .map_err(|_| "Eco lock poisoned".to_string())?
+        .clone();
+    let (realtime_active, auto_quarantine) = state
+        .engine
+        .realtime
+        .lock()
+        .map(|rt| (rt.is_running(), rt.auto_quarantine_enabled()))
+        .unwrap_or((false, false));
+    let ransomware_active = state
+        .engine
+        .ransomware
+        .lock()
+        .map(|rw| rw.status().enabled)
+        .unwrap_or(false);
+    let web_shield = network_shield::web_shield_status();
+    let quarantine_count = quarantine::list_quarantine().map(|v| v.len()).unwrap_or(0);
+    let recent_threats = state
+        .engine
+        .recent_threats
+        .read()
+        .map(|v| v.clone())
+        .unwrap_or_default();
+
+    Ok(AppOverview {
+        version: APP_VERSION.to_string(),
+        author_name: "The Lord of Darkness (Mist-582)".to_string(),
+        author_github: "https://github.com/Mist-582".to_string(),
+        repo_url: "https://github.com/Mist-582/Unfit-Venuzdonoa".to_string(),
+        health,
+        db_stats,
+        yara_rule_files,
+        realtime_active,
+        auto_quarantine,
+        ransomware_active,
+        web_shield,
+        eco,
+        quarantine_count,
+        recent_threats,
+    })
+}
+
+#[tauri::command]
+async fn start_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: ScanMode,
+    paths: Vec<String>,
+    auto_quarantine: bool,
+) -> Result<ScanSummary, String> {
+    let engine = Arc::clone(&state.engine);
+    let target_paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let app_handle = app.clone();
+
+    tokio::task::spawn_blocking(move || {
+        engine.run_scan(mode, target_paths, auto_quarantine, |progress: ScanProgress| {
+            let _ = app_handle.emit("scan-progress", &progress);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_scan(state: State<'_, AppState>) {
+    state.engine.cancel_active_scan();
+}
+
+#[tauri::command]
+fn run_eicar_self_test(state: State<'_, AppState>) -> Result<ScanSummary, String> {
+    let mut eicar = Vec::with_capacity(68);
+    eicar.extend_from_slice(b"X5O!P%@AP[4\\PZX54(P^)7CC)7}");
+    eicar.extend_from_slice(b"$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*");
+
+    let db = state
+        .engine
+        .db
+        .read()
+        .map_err(|_| "DB lock poisoned".to_string())?;
+    let yara = state
+        .engine
+        .yara
+        .read()
+        .map_err(|_| "YARA lock poisoned".to_string())?;
+
+    let finding = engine_core::scanner::scan_bytes(
+        PathBuf::from("eicar_self_test.com").as_path(),
+        &eicar,
+        &db,
+        &yara,
+        false,
+    );
+    let mut threats = Vec::new();
+    if let Some(f) = finding {
+        state.engine.record_threat(f.clone());
+        threats.push(f);
+    }
+
+    Ok(ScanSummary {
+        mode: ScanMode::SingleFile,
+        scanned_files: 1,
+        bytes_scanned: eicar.len() as u64,
+        duration_ms: 1,
+        throughput_mb_s: 68.0,
+        threats,
+        cancelled: false,
+    })
+}
+
+#[tauri::command]
+fn set_realtime_shield(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    auto_quarantine: bool,
+) -> Result<bool, String> {
+    if enabled {
+        }
+    let mut rt = state
+        .engine
+        .realtime
+        .lock()
+        .map_err(|_| "Realtime lock poisoned".to_string())?;
+    rt.set_auto_quarantine(auto_quarantine);
+    if enabled {
+        let engine_ref = Arc::clone(&state.engine);
+        let app_ref = app.clone();
+        rt.start(
+            Arc::clone(&state.engine.db),
+            Arc::clone(&state.engine.yara),
+            move |finding| {
+                engine_ref.record_threat(finding.clone());
+                let _ = app_ref.emit("threat-detected", &finding);
+            },
+        );
+    } else {
+        rt.stop();
+    }
+    Ok(rt.is_running())
+}
+
+#[tauri::command]
+fn get_realtime_events(state: State<'_, AppState>) -> Result<(Vec<String>, Vec<RealtimeEvent>), String> {
+    let rt = state
+        .engine
+        .realtime
+        .lock()
+        .map_err(|_| "Realtime lock poisoned".to_string())?;
+    Ok((rt.watched_dirs(), rt.recent_events()))
+}
+
+#[tauri::command]
+fn set_ransomware_shield(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<RansomwareStatus, String> {
+    if enabled {
+        }
+    let mut rw = state
+        .engine
+        .ransomware
+        .lock()
+        .map_err(|_| "Ransomware lock poisoned".to_string())?;
+    if enabled {
+        let app_ref = app.clone();
+        rw.enable(move |alert| {
+            let _ = app_ref.emit("ransomware-alert", &alert);
+        })
+        .map_err(|e| e.to_string())?;
+    } else {
+        rw.disable();
+    }
+    Ok(rw.status())
+}
+
+#[tauri::command]
+fn get_ransomware_status(state: State<'_, AppState>) -> Result<RansomwareStatus, String> {
+    let rw = state
+        .engine
+        .ransomware
+        .lock()
+        .map_err(|_| "Ransomware lock poisoned".to_string())?;
+    Ok(rw.status())
+}
+
+#[tauri::command]
+fn list_processes() -> Vec<ProcessEntry> {
+    process_guard::list_processes_with_risk()
+}
+
+#[tauri::command]
+fn terminate_process(pid: u32) -> Result<(), String> {
+    process_guard::terminate_process_by_pid(pid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_connections(state: State<'_, AppState>) -> Result<Vec<NetworkConnectionEntry>, String> {
+    let db = state
+        .engine
+        .db
+        .read()
+        .map_err(|_| "DB lock poisoned".to_string())?;
+    Ok(network_shield::list_active_connections(&db))
+}
+
+#[tauri::command]
+fn block_ip(ip: String) -> Result<String, String> {
+    network_shield::block_ip_in_firewall(&ip).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_web_shield(state: State<'_, AppState>, enabled: bool) -> Result<WebShieldStatus, String> {
+    if enabled {
+        }
+    let db = state
+        .engine
+        .db
+        .read()
+        .map_err(|_| "DB lock poisoned".to_string())?;
+    network_shield::set_web_shield(enabled, &db).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn check_url_reputation(state: State<'_, AppState>, url: String) -> Result<UrlReputation, String> {
+    let db = state
+        .engine
+        .db
+        .read()
+        .map_err(|_| "DB lock poisoned".to_string())?;
+    Ok(db.check_url(&url))
+}
+
+#[tauri::command]
+fn list_quarantine_items() -> Result<Vec<QuarantineEntry>, String> {
+    quarantine::list_quarantine().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn quarantine_target(path: String, threat_name: String, ai_score: f32) -> Result<QuarantineEntry, String> {
+    quarantine::quarantine_file(PathBuf::from(&path).as_path(), &threat_name, ai_score)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_quarantine_item(id: String) -> Result<String, String> {
+    quarantine::restore_entry(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_quarantine_item(id: String) -> Result<(), String> {
+    quarantine::delete_entry(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn purge_quarantine() -> Result<usize, String> {
+    quarantine::purge_all().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_autoruns() -> Vec<AutorunEntry> {
+    hardening::list_autoruns()
+}
+
+#[tauri::command]
+fn disable_autorun(name: String) -> Result<(), String> {
+    hardening::disable_hkcu_autorun(&name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_usb_drives() -> Vec<UsbDriveInfo> {
+    hardening::list_removable_usb_drives()
+}
+
+#[tauri::command]
+fn shred_target_file(path: String, passes: u8) -> Result<ShredReport, String> {
+    hardening::shred_file(PathBuf::from(&path).as_path(), passes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn run_privacy_cleaner(dry_run: bool) -> CleanerReport {
+    hardening::clean_temp_and_privacy(dry_run)
+}
+
+#[tauri::command]
+fn set_eco_config(state: State<'_, AppState>, config: EcoConfig) -> Result<EcoConfig, String> {
+    let mut guard = state
+        .engine
+        .eco
+        .write()
+        .map_err(|_| "Eco lock poisoned".to_string())?;
+    *guard = config.clone();
+    Ok(config)
+}
+
+#[tauri::command]
+fn get_feeds_catalog() -> Vec<FeedDescriptor> {
+    default_verified_feeds()
+}
+
+#[tauri::command]
+async fn update_threat_db(state: State<'_, AppState>) -> Result<FeedUpdateReport, String> {
+    let mut db_clone = state
+        .engine
+        .db
+        .read()
+        .map_err(|_| "DB lock poisoned".to_string())?
+        .clone();
+    let report = db_clone.update_from_feeds().await.map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.engine.db.write() {
+        *guard = db_clone;
+    }
+    state.engine.reload_yara();
+    Ok(report)
+}
+
+#[tauri::command]
+fn set_cloud_keys(state: State<'_, AppState>, keys: CloudApiKeys) -> Result<(), String> {
+    let mut guard = state
+        .cloud_keys
+        .write()
+        .map_err(|_| "Cloud key lock poisoned".to_string())?;
+    *guard = keys;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_cloud_keys_status(state: State<'_, AppState>) -> CloudApiKeys {
+    state
+        .cloud_keys
+        .read()
+        .map(|k| CloudApiKeys {
+            kaspersky_opentip: k.kaspersky_opentip.as_ref().map(|_| "configured".into()),
+            virustotal: k.virustotal.as_ref().map(|_| "configured".into()),
+            malwarebazaar: k.malwarebazaar.as_ref().map(|_| "configured".into()),
+        })
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn cloud_hash_lookup(
+    state: State<'_, AppState>,
+    provider: String,
+    sha256: String,
+) -> Result<CloudLookupResult, String> {
+    let keys = state
+        .cloud_keys
+        .read()
+        .map_err(|_| "Cloud key lock poisoned".to_string())?
+        .clone();
+    match provider.as_str() {
+        "kaspersky" => {
+            let key = keys
+                .kaspersky_opentip
+                .ok_or_else(|| "Set Kaspersky OpenTIP API key in Settings first".to_string())?;
+            query_kaspersky_opentip(&sha256, &key)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "virustotal" => {
+            let key = keys
+                .virustotal
+                .ok_or_else(|| "Set VirusTotal API key in Settings first".to_string())?;
+            query_virustotal(&sha256, &key)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        "malwarebazaar" => {
+            let key = keys
+                .malwarebazaar
+                .ok_or_else(|| "Set MalwareBazaar Auth-Key in Settings first".to_string())?;
+            query_malwarebazaar(&sha256, &key)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        _ => Err("Unknown cloud provider".into()),
+    }
+}
+
+#[tauri::command]
+async fn check_updates(custom_server_url: Option<String>) -> Result<UpdateCheckResult, String> {
+    check_app_update(APP_VERSION, custom_server_url.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn run_asm_benchmark() -> serde_json::Value {
+    let caps = engine_asm::detect_cpu_capabilities();
+    let buf: Vec<u8> = (0..(16 * 1024 * 1024usize))
+        .map(|i| ((i * 73 + 17) & 0xFF) as u8)
+        .collect();
+    let t0 = std::time::Instant::now();
+    let entropy = engine_asm::fast_shannon_entropy(&buf);
+    let dt_ent = t0.elapsed().as_secs_f64().max(0.0001);
+
+    let t1 = std::time::Instant::now();
+    let _ = engine_asm::scan_single_byte_xor(&buf, b"This program cannot be run");
+    let dt_xor = t1.elapsed().as_secs_f64().max(0.0001);
+
+    serde_json::json!({
+        "cpu_brand": caps.cpu_brand,
+        "avx2": caps.avx2,
+        "sse42": caps.sse42,
+        "asm_active": caps.asm_kernels_active,
+        "entropy_sample": entropy,
+        "entropy_mb_s": 16.0 / dt_ent,
+        "xor_simd_mb_s": 16.0 / dt_xor,
+    })
+}
+
+pub fn run() {
+    let engine = Arc::new(AntivirusEngine::new());
+    let app_state = AppState {
+        engine,
+        cloud_keys: Arc::new(RwLock::new(CloudApiKeys::default())),
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .setup(|app| {
+            let open_i = MenuItem::with_id(app, "open", "Open Unfit Venuzdonoa", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_i, &quit_i])?;
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                let _tray = TrayIconBuilder::new()
+                    .icon(icon)
+                    .menu(&menu)
+                    .tooltip("Unfit Venuzdonoa — Endpoint Security")
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "open" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    })
+                    .build(app)?;
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_overview,
+            start_scan,
+            cancel_scan,
+            run_eicar_self_test,
+            set_realtime_shield,
+            get_realtime_events,
+            set_ransomware_shield,
+            get_ransomware_status,
+            list_processes,
+            terminate_process,
+            list_connections,
+            block_ip,
+            toggle_web_shield,
+            check_url_reputation,
+            list_quarantine_items,
+            quarantine_target,
+            restore_quarantine_item,
+            delete_quarantine_item,
+            purge_quarantine,
+            get_autoruns,
+            disable_autorun,
+            get_usb_drives,
+            shred_target_file,
+            run_privacy_cleaner,
+            set_eco_config,
+            get_feeds_catalog,
+            update_threat_db,
+            set_cloud_keys,
+            get_cloud_keys_status,
+            cloud_hash_lookup,
+            check_updates,
+            run_asm_benchmark,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Unfit Venuzdonoa Tauri application");
+}

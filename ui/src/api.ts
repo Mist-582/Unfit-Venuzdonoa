@@ -1,0 +1,136 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppOverview,
+  AutorunEntry,
+  CloudLookupResult,
+  EcoConfig,
+  FeedDescriptor,
+  FeedUpdateReport,
+  NetworkConnectionEntry,
+  ProcessEntry,
+  QuarantineEntry,
+  RansomwareAlert,
+  RansomwareStatus,
+  RealtimeEvent,
+  ScanProgress,
+  ScanSummary,
+  ThreatFinding,
+  UpdateCheckResult,
+  UsbDriveInfo,
+  WebShieldStatus,
+} from "./types";
+
+export const api = {
+  getOverview: () => invoke<AppOverview>("get_overview"),
+  startScan: (
+    mode: "quick" | "full" | "custom" | "single_file",
+    paths: string[],
+    autoQuarantine: boolean
+  ) =>
+    invoke<ScanSummary>("start_scan", {
+      mode,
+      paths,
+      autoQuarantine,
+    }),
+  cancelScan: () => invoke<void>("cancel_scan"),
+  runEicarTest: () => invoke<ScanSummary>("run_eicar_self_test"),
+
+  setRealtimeShield: (enabled: boolean, autoQuarantine: boolean) =>
+    invoke<boolean>("set_realtime_shield", { enabled, autoQuarantine }),
+  getRealtimeEvents: () =>
+    invoke<[string[], RealtimeEvent[]]>("get_realtime_events"),
+
+  setRansomwareShield: (enabled: boolean) =>
+    invoke<RansomwareStatus>("set_ransomware_shield", { enabled }),
+  getRansomwareStatus: () =>
+    invoke<RansomwareStatus>("get_ransomware_status"),
+
+  listProcesses: () => invoke<ProcessEntry[]>("list_processes"),
+  terminateProcess: (pid: number) => invoke<void>("terminate_process", { pid }),
+
+  listConnections: () =>
+    invoke<NetworkConnectionEntry[]>("list_connections"),
+  blockIp: (ip: string) => invoke<string>("block_ip", { ip }),
+  toggleWebShield: (enabled: boolean) =>
+    invoke<WebShieldStatus>("toggle_web_shield", { enabled }),
+  checkUrlReputation: (url: string) =>
+    invoke<{
+      input: string;
+      host: string;
+      is_malicious: boolean;
+      reason: string;
+    }>("check_url_reputation", { url }),
+
+  listQuarantine: () => invoke<QuarantineEntry[]>("list_quarantine_items"),
+  quarantineTarget: (path: string, threatName: string, aiScore: number) =>
+    invoke<QuarantineEntry>("quarantine_target", {
+      path,
+      threatName,
+      aiScore,
+    }),
+  restoreQuarantine: (id: string) =>
+    invoke<string>("restore_quarantine_item", { id }),
+  deleteQuarantine: (id: string) =>
+    invoke<void>("delete_quarantine_item", { id }),
+  purgeQuarantine: () => invoke<number>("purge_quarantine"),
+
+  getAutoruns: () => invoke<AutorunEntry[]>("get_autoruns"),
+  disableAutorun: (name: string) => invoke<void>("disable_autorun", { name }),
+  getUsbDrives: () => invoke<UsbDriveInfo[]>("get_usb_drives"),
+  shredFile: (path: string, passes: number) =>
+    invoke<{ path: string; bytes_shredded: number; passes: number }>(
+      "shred_target_file",
+      { path, passes }
+    ),
+  runPrivacyCleaner: (dryRun: boolean) =>
+    invoke<{
+      scanned_files: number;
+      deleted_files: number;
+      reclaimed_mb: number;
+    }>("run_privacy_cleaner", { dryRun }),
+
+  setEcoConfig: (config: EcoConfig) =>
+    invoke<EcoConfig>("set_eco_config", { config }),
+  getFeedsCatalog: () => invoke<FeedDescriptor[]>("get_feeds_catalog"),
+  updateThreatDb: () => invoke<FeedUpdateReport>("update_threat_db"),
+
+  setCloudKeys: (keys: {
+    kaspersky_opentip?: string;
+    virustotal?: string;
+    malwarebazaar?: string;
+  }) => invoke<void>("set_cloud_keys", { keys }),
+  getCloudKeysStatus: () =>
+    invoke<{
+      kaspersky_opentip?: string;
+      virustotal?: string;
+      malwarebazaar?: string;
+    }>("get_cloud_keys_status"),
+  cloudHashLookup: (
+    provider: "kaspersky" | "virustotal" | "malwarebazaar",
+    sha256: string
+  ) => invoke<CloudLookupResult>("cloud_hash_lookup", { provider, sha256 }),
+
+  checkUpdates: (customServerUrl?: string) =>
+    invoke<UpdateCheckResult>("check_updates", {
+      customServerUrl: customServerUrl || null,
+    }),
+
+  runAsmBenchmark: () =>
+    invoke<{
+      cpu_brand: string;
+      avx2: boolean;
+      sse42: boolean;
+      asm_active: boolean;
+      entropy_sample: number;
+      entropy_mb_s: number;
+      xor_simd_mb_s: number;
+    }>("run_asm_benchmark"),
+
+  onScanProgress: (cb: (p: ScanProgress) => void): Promise<UnlistenFn> =>
+    listen<ScanProgress>("scan-progress", (e) => cb(e.payload)),
+  onThreatDetected: (cb: (t: ThreatFinding) => void): Promise<UnlistenFn> =>
+    listen<ThreatFinding>("threat-detected", (e) => cb(e.payload)),
+  onRansomwareAlert: (cb: (a: RansomwareAlert) => void): Promise<UnlistenFn> =>
+    listen<RansomwareAlert>("ransomware-alert", (e) => cb(e.payload)),
+};
