@@ -7,6 +7,7 @@ pub mod quarantine;
 pub mod ransomware;
 pub mod realtime;
 pub mod scanner;
+pub mod self_defense;
 pub mod usb_guard;
 pub mod windows_repair;
 
@@ -26,6 +27,7 @@ pub struct AntivirusEngine {
     pub yara_loaded_files: Arc<RwLock<usize>>,
     pub eco: Arc<RwLock<EcoConfig>>,
     pub exclusions: Arc<RwLock<exclusions::ExclusionsConfig>>,
+    pub self_defense: Arc<self_defense::SelfDefenseGuard>,
     pub realtime: Arc<Mutex<realtime::RealtimeShield>>,
     pub ransomware: Arc<Mutex<ransomware::RansomwareShield>>,
     pub usb_guard: Arc<Mutex<usb_guard::UsbAutoGuard>>,
@@ -54,6 +56,7 @@ impl AntivirusEngine {
             yara_loaded_files: Arc::new(RwLock::new(compiled.loaded_rule_files)),
             eco: Arc::new(RwLock::new(EcoConfig::default())),
             exclusions: Arc::new(RwLock::new(exclusions::ExclusionsConfig::load())),
+            self_defense: Arc::new(self_defense::SelfDefenseGuard::new()),
             realtime: Arc::new(Mutex::new(realtime::RealtimeShield::new())),
             ransomware: Arc::new(Mutex::new(ransomware::RansomwareShield::new())),
             usb_guard: Arc::new(Mutex::new(usb_guard::UsbAutoGuard::new())),

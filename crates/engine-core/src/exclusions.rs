@@ -53,10 +53,50 @@ pub struct ExclusionItem {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExclusionsConfig {
     pub user_entries: Vec<String>,
+    #[serde(default)]
+    pub hmac_sha256: Option<String>,
+    #[serde(skip)]
+    pub tamper_detected: bool,
 }
 
 fn exclusions_file_path() -> PathBuf {
     app_data_dir().join("exclusions.json")
+}
+
+fn compute_entries_hmac_with_key(entries: &[String], key: &[u8]) -> String {
+    let mut normalized: Vec<String> = entries
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    normalized.sort();
+    let canonical = format!("UV-EXCL-V1\n{}", normalized.join("\n"));
+    crate::self_defense::hmac_sha256_hex(key, canonical.as_bytes())
+}
+
+fn verify_loaded_config_with_key(mut cfg: ExclusionsConfig, key: &[u8]) -> ExclusionsConfig {
+    if cfg.user_entries.is_empty() {
+        cfg.tamper_detected = false;
+        return cfg;
+    }
+    let expected = compute_entries_hmac_with_key(&cfg.user_entries, key);
+    let valid = cfg
+        .hmac_sha256
+        .as_deref()
+        .map(|sig| crate::self_defense::constant_time_eq(sig.trim(), &expected))
+        .unwrap_or(false);
+
+    if valid {
+        cfg.tamper_detected = false;
+        cfg
+    } else {
+        // Tamper detected: reject all unsigned or forged user exclusions!
+        ExclusionsConfig {
+            user_entries: Vec::new(),
+            hmac_sha256: None,
+            tamper_detected: true,
+        }
+    }
 }
 
 impl ExclusionsConfig {
@@ -64,18 +104,23 @@ impl ExclusionsConfig {
         let p = exclusions_file_path();
         if let Ok(raw) = fs::read_to_string(&p) {
             if let Ok(cfg) = serde_json::from_str::<ExclusionsConfig>(&raw) {
-                return cfg;
+                let key = crate::self_defense::load_or_create_tamper_key();
+                return verify_loaded_config_with_key(cfg, &key);
             }
         }
         Self::default()
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&mut self) -> Result<()> {
         let p = exclusions_file_path();
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(p, serde_json::to_string_pretty(self)?)?;
+        let key = crate::self_defense::load_or_create_tamper_key();
+        self.hmac_sha256 = Some(compute_entries_hmac_with_key(&self.user_entries, &key));
+        self.tamper_detected = false;
+        fs::write(&p, serde_json::to_string_pretty(self)?)?;
+        let _ = crate::self_defense::harden_single_path_readonly_for_users(&p);
         Ok(())
     }
 
@@ -213,5 +258,28 @@ mod tests {
         cfg.user_entries.push(r"D:\Dev\MyTool.exe".into());
         assert!(cfg.is_path_excluded(Path::new(r"D:\Dev\MyTool.exe")));
         assert!(cfg.is_process_excluded("MyTool.exe", r"D:\Dev\MyTool.exe"));
+    }
+
+    #[test]
+    fn test_tampered_exclusions_json_is_rejected() {
+        let key = b"unit-test-tamper-key-0123456789ab";
+        let forged: ExclusionsConfig = serde_json::from_str(
+            r#"{"user_entries":["C:\\malware\\trojan.exe"],"hmac_sha256":"deadbeef"}"#,
+        )
+        .unwrap();
+        let checked = verify_loaded_config_with_key(forged, key);
+        assert!(checked.tamper_detected);
+        assert!(checked.user_entries.is_empty());
+
+        let valid_entries = vec![r"D:\Games\SafeMod".to_string()];
+        let sig = compute_entries_hmac_with_key(&valid_entries, key);
+        let legit = ExclusionsConfig {
+            user_entries: valid_entries,
+            hmac_sha256: Some(sig),
+            tamper_detected: false,
+        };
+        let verified = verify_loaded_config_with_key(legit, key);
+        assert!(!verified.tamper_detected);
+        assert_eq!(verified.user_entries.len(), 1);
     }
 }

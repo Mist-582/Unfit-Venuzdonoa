@@ -99,6 +99,7 @@ export default function App() {
     let unlistenUsbProg: (() => void) | undefined;
     let unlistenUsbDone: (() => void) | undefined;
     let unlistenWinRepair: (() => void) | undefined;
+    let unlistenTamper: (() => void) | undefined;
 
     api.onScanProgress((p) => setScanProgress(p)).then((u) => (unlistenProgress = u));
     api
@@ -154,6 +155,14 @@ export default function App() {
         );
       })
       .then((u) => (unlistenWinRepair = u));
+    api
+      .onTamperAlert((s) => {
+        showToast(
+          s.tamper_alerts[0] ||
+            "САМОЗАЩИТА: Попытка подмены исключений заблокирована (HMAC)!"
+        );
+      })
+      .then((u) => (unlistenTamper = u));
     import("@tauri-apps/api/event")
       .then(({ listen }) =>
         listen<boolean>("tray-state-changed", () => refreshOverview())
@@ -171,6 +180,7 @@ export default function App() {
       unlistenUsbProg?.();
       unlistenUsbDone?.();
       unlistenWinRepair?.();
+      unlistenTamper?.();
     };
   }, []);
 

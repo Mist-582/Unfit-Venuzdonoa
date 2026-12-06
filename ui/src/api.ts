@@ -19,6 +19,7 @@ import type {
   RealtimeEvent,
   ScanProgress,
   ScanSummary,
+  SelfDefenseStatus,
   ThreatFinding,
   UpdateCheckResult,
   UsbDriveInfo,
@@ -171,6 +172,8 @@ export const api = {
     invoke<string | null>("pick_folder", { initialDir: initialDir || null }),
   pickFile: (initialDir?: string) =>
     invoke<string | null>("pick_file", { initialDir: initialDir || null }),
+  getSelfDefenseStatus: () =>
+    invoke<SelfDefenseStatus>("get_self_defense_status"),
 
   runAsmBenchmark: () =>
     invoke<{
@@ -203,4 +206,6 @@ export const api = {
     listen<UsbScanRecord>("usb-scan-completed", (e) => cb(e.payload)),
   onWindowsRepaired: (cb: (r: WindowsHealthReport) => void): Promise<UnlistenFn> =>
     listen<WindowsHealthReport>("windows-repaired", (e) => cb(e.payload)),
+  onTamperAlert: (cb: (s: SelfDefenseStatus) => void): Promise<UnlistenFn> =>
+    listen<SelfDefenseStatus>("tamper-alert", (e) => cb(e.payload)),
 };

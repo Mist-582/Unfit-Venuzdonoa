@@ -30,6 +30,7 @@ import type {
   AppOverview,
   NavTab,
   ScanProgress,
+  SelfDefenseStatus,
   ThemeId,
   ThreatFinding,
   UsbScanProgress,
@@ -82,6 +83,7 @@ export const DashboardView: React.FC<Props> = ({
   onStatusMessage,
 }) => {
   const [winSec, setWinSec] = useState<WindowsSecurityStatus | null>(null);
+  const [selfDefense, setSelfDefense] = useState<SelfDefenseStatus | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [defenderExcludedLocal, setDefenderExcludedLocal] = useState(false);
   const isDefenderExcluded =
@@ -90,6 +92,7 @@ export const DashboardView: React.FC<Props> = ({
   const loadWinSec = async () => {
     try {
       setWinSec(await api.getWindowsSecurity());
+      setSelfDefense(await api.getSelfDefenseStatus());
     } catch {
       // ignore on non-tauri preview
     }
@@ -249,6 +252,23 @@ export const DashboardView: React.FC<Props> = ({
             <div className="flex items-center justify-between">
               <span style={{ color: "var(--muted)" }}>YARA модулей</span>
               <span className="font-mono font-bold">{overview.yara_rule_files}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span style={{ color: "var(--muted)" }}>Самозащита</span>
+              <span
+                className="font-mono font-bold"
+                style={{
+                  color: selfDefense?.tamper_detected
+                    ? "var(--danger)"
+                    : "var(--success)",
+                }}
+              >
+                {selfDefense?.tamper_detected
+                  ? "ТРЕВОГА (HMAC)"
+                  : selfDefense?.exe_locked
+                  ? "HMAC + EXE Lock"
+                  : "HMAC + ACL"}
+              </span>
             </div>
             <div
               className="flex items-center justify-between pt-2 border-t"

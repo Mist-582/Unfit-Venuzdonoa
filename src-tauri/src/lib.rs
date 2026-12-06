@@ -10,6 +10,7 @@ use engine_core::quarantine::{self, QuarantineEntry};
 use engine_core::ransomware::RansomwareStatus;
 use engine_core::realtime::RealtimeEvent;
 use engine_core::scanner::{EcoConfig, ScanMode, ScanProgress, ScanSummary, ThreatFinding};
+use engine_core::self_defense::SelfDefenseStatus;
 use engine_core::usb_guard::{self, UsbGuardConfig, UsbGuardStatus};
 use engine_core::windows_repair::{
     AutoRepairConfig, DeepRepairMode, WindowsHealthReport, WindowsRepairStatus,
@@ -769,6 +770,17 @@ async fn pick_file(initial_dir: Option<String>) -> Result<Option<String>, String
 }
 
 #[tauri::command]
+fn get_self_defense_status(state: State<'_, AppState>) -> SelfDefenseStatus {
+    let excl_tampered = state
+        .engine
+        .exclusions
+        .read()
+        .map(|e| e.tamper_detected)
+        .unwrap_or(false);
+    state.engine.self_defense.status(excl_tampered)
+}
+
+#[tauri::command]
 fn run_asm_benchmark() -> serde_json::Value {
     let caps = engine_asm::detect_cpu_capabilities();
     let buf: Vec<u8> = (0..(16 * 1024 * 1024usize))
@@ -817,6 +829,17 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // Check for any startup tampering with protected exclusions
+            let excl_tampered = bg_rt_engine
+                .exclusions
+                .read()
+                .map(|e| e.tamper_detected)
+                .unwrap_or(false);
+            if excl_tampered {
+                let sd = bg_rt_engine.self_defense.status(true);
+                let _ = app.emit("tamper-alert", &sd);
+            }
+
             // Auto-start Real-Time File Shield & USB Auto-Scanner in background so protection runs even when closed to tray
             start_realtime_shield_with(app.handle(), &bg_rt_engine);
             start_usb_guard_with(app.handle(), &bg_rt_engine);
@@ -1056,6 +1079,7 @@ pub fn run() {
             get_logical_drives,
             pick_folder,
             pick_file,
+            get_self_defense_status,
             run_asm_benchmark,
         ])
         .run(tauri::generate_context!())

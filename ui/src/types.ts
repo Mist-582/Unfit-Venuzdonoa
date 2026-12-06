@@ -299,6 +299,15 @@ export interface LogicalDriveInfo {
   is_removable: boolean;
 }
 
+export interface SelfDefenseStatus {
+  exe_locked: boolean;
+  exe_sha256: string;
+  acl_hardened: boolean;
+  exclusions_signed: boolean;
+  tamper_detected: boolean;
+  tamper_alerts: string[];
+}
+
 export interface AutoRepairConfig {
   enabled: boolean;
   auto_fix_registry_and_shell: boolean;
