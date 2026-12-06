@@ -74,6 +74,7 @@ pub struct WindowsSecurityStatus {
     pub defender_realtime_enabled: Option<bool>,
     pub elevated_autostart_enabled: bool,
     pub defender_exclusions_configured: bool,
+    pub desktop_shortcut_exists: bool,
     pub note: String,
 }
 
@@ -458,12 +459,15 @@ pub fn get_windows_security_status() -> WindowsSecurityStatus {
             .map(|s| s.trim().eq_ignore_ascii_case("TRUE"))
             .unwrap_or(false);
 
+        let desktop_shortcut_exists = desktop_shortcut_exists();
+
         WindowsSecurityStatus {
             is_admin,
             registered_antiviruses,
             defender_realtime_enabled,
             elevated_autostart_enabled,
             defender_exclusions_configured,
+            desktop_shortcut_exists,
             note: "Официальная регистрация в Центре безопасности Windows (WSC) требует драйвера с подписью Microsoft MVI/ELAM. Вы можете добавить исключения Defender, включить автозапуск с правами Администратора или открыть настройки Безопасности Windows.".into(),
         }
     }
@@ -475,6 +479,7 @@ pub fn get_windows_security_status() -> WindowsSecurityStatus {
             defender_realtime_enabled: None,
             elevated_autostart_enabled: false,
             defender_exclusions_configured: false,
+            desktop_shortcut_exists: false,
             note: "Windows Security Center integration is Windows-only.".into(),
         }
     }
@@ -538,6 +543,118 @@ pub fn add_defender_exclusions() -> Result<String> {
     {
         Err(anyhow!("Windows Defender exclusions only supported on Windows"))
     }
+}
+
+pub const DESKTOP_SHORTCUT_NAME: &str = "Unfit Venuzdonoa.lnk";
+
+fn resolve_desktop_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Ok(raw) = run_powershell_hidden("[Environment]::GetFolderPath('Desktop')") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_dir() {
+                    return Some(p);
+                }
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let p = PathBuf::from(profile).join("Desktop");
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+pub fn desktop_shortcut_path() -> Option<PathBuf> {
+    resolve_desktop_dir().map(|d| d.join(DESKTOP_SHORTCUT_NAME))
+}
+
+pub fn desktop_shortcut_exists() -> bool {
+    desktop_shortcut_path()
+        .map(|p| p.is_file())
+        .unwrap_or(false)
+}
+
+fn build_desktop_shortcut_script(lnk_path: &str, exe_path: &str, work_dir: &str) -> String {
+    let lnk = lnk_path.replace('\'', "''");
+    let exe = exe_path.replace('\'', "''");
+    let dir = work_dir.replace('\'', "''");
+    format!(
+        "$ws = New-Object -ComObject WScript.Shell; \
+         $s = $ws.CreateShortcut('{lnk}'); \
+         $s.TargetPath = '{exe}'; \
+         $s.WorkingDirectory = '{dir}'; \
+         $s.IconLocation = '{exe},0'; \
+         $s.Description = 'Unfit Venuzdonoa — Антивирус и EDR'; \
+         $s.Save(); \
+         Write-Output 'SHORTCUT_OK'"
+    )
+}
+
+pub fn create_shortcut_at(lnk_path: &Path, exe_path: &Path) -> Result<String> {
+    #[cfg(windows)]
+    {
+        if let Some(parent) = lnk_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let work_dir = exe_path
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| r"C:\".to_string());
+        let script = build_desktop_shortcut_script(
+            &lnk_path.to_string_lossy(),
+            &exe_path.to_string_lossy(),
+            &work_dir,
+        );
+        run_powershell_hidden(&script)?;
+        if !lnk_path.is_file() {
+            return Err(anyhow!(
+                "Файл ярлыка не найден после создания: {}",
+                lnk_path.display()
+            ));
+        }
+        Ok(lnk_path.to_string_lossy().to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lnk_path, exe_path);
+        Err(anyhow!("Desktop shortcuts are Windows-only"))
+    }
+}
+
+pub fn create_desktop_shortcut() -> Result<String> {
+    let lnk = desktop_shortcut_path()
+        .ok_or_else(|| anyhow!("Не удалось определить папку Рабочего стола"))?;
+    let exe = std::env::current_exe()?;
+    create_shortcut_at(&lnk, &exe)?;
+    Ok(format!("Ярлык создан на рабочем столе: {}", lnk.display()))
+}
+
+pub fn ensure_desktop_shortcut() -> Result<bool> {
+    let Some(desktop) = resolve_desktop_dir() else {
+        return Ok(false);
+    };
+    let exe = std::env::current_exe()?;
+    if let Some(exe_dir) = exe.parent() {
+        let same_dir = exe_dir
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(desktop.to_string_lossy().trim_end_matches('\\'));
+        if same_dir {
+            return Ok(false);
+        }
+    }
+    let lnk = desktop.join(DESKTOP_SHORTCUT_NAME);
+    create_shortcut_at(&lnk, &exe)?;
+    Ok(true)
 }
 
 pub fn set_elevated_autostart(enabled: bool) -> Result<bool> {
@@ -840,5 +957,36 @@ mod tests {
             drives.iter().any(|d| d.root.eq_ignore_ascii_case(r"C:\") && d.total_gb > 0.0),
             "Expected C:\\ logical drive with positive capacity"
         );
+    }
+
+    #[test]
+    fn test_desktop_shortcut_script_escaping_and_fields() {
+        let script = build_desktop_shortcut_script(
+            r"C:\Users\O'Brien\Desktop\Unfit Venuzdonoa.lnk",
+            r"C:\Program Files\Unfit'App\Unfit-Venuzdonoa.exe",
+            r"C:\Program Files\Unfit'App",
+        );
+        assert!(script.contains("New-Object -ComObject WScript.Shell"));
+        assert!(script.contains("CreateShortcut('C:\\Users\\O''Brien\\Desktop\\Unfit Venuzdonoa.lnk')"));
+        assert!(script.contains("$s.TargetPath = 'C:\\Program Files\\Unfit''App\\Unfit-Venuzdonoa.exe'"));
+        assert!(script.contains("$s.WorkingDirectory = 'C:\\Program Files\\Unfit''App'"));
+        assert!(script.contains("$s.IconLocation = 'C:\\Program Files\\Unfit''App\\Unfit-Venuzdonoa.exe,0'"));
+        assert!(script.contains("$s.Save()"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_create_shortcut_in_temp_dir() {
+        let lnk = std::env::temp_dir().join(format!(
+            "uv_shortcut_test_{}.lnk",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&lnk);
+        let exe = std::env::current_exe().unwrap();
+        let created = create_shortcut_at(&lnk, &exe).unwrap();
+        assert_eq!(PathBuf::from(&created), lnk);
+        assert!(lnk.is_file());
+        assert!(fs::metadata(&lnk).unwrap().len() > 0);
+        let _ = fs::remove_file(&lnk);
     }
 }

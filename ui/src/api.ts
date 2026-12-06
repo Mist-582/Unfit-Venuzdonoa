@@ -136,6 +136,7 @@ export const api = {
     invoke<string>("configure_defender_exclusions"),
   toggleElevatedAutostart: (enabled: boolean) =>
     invoke<boolean>("toggle_elevated_autostart", { enabled }),
+  createDesktopShortcut: () => invoke<string>("create_desktop_shortcut"),
   openWindowsSecurity: () => invoke<void>("open_windows_security"),
   openExternalUrl: (url: string) =>
     invoke<void>("open_external_url", { url }),

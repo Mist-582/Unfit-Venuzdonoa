@@ -10,6 +10,7 @@ import {
   HardDrive,
   Loader2,
   Lock,
+  Monitor,
   Play,
   ScanSearch,
   Shield,
@@ -86,8 +87,11 @@ export const DashboardView: React.FC<Props> = ({
   const [selfDefense, setSelfDefense] = useState<SelfDefenseStatus | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [defenderExcludedLocal, setDefenderExcludedLocal] = useState(false);
+  const [shortcutCreatedLocal, setShortcutCreatedLocal] = useState(false);
   const isDefenderExcluded =
     defenderExcludedLocal || Boolean(winSec?.defender_exclusions_configured);
+  const hasDesktopShortcut =
+    shortcutCreatedLocal || Boolean(winSec?.desktop_shortcut_exists);
 
   const loadWinSec = async () => {
     try {
@@ -126,6 +130,20 @@ export const DashboardView: React.FC<Props> = ({
           ? "Автозапуск с правами Администратора включен (Task Scheduler)."
           : "Автозапуск удален из планировщика."
       );
+      loadWinSec();
+    } catch (e) {
+      onStatusMessage(String(e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCreateDesktopShortcut = async () => {
+    setBusyAction("shortcut");
+    try {
+      const msg = await api.createDesktopShortcut();
+      setShortcutCreatedLocal(true);
+      onStatusMessage(msg);
       loadWinSec();
     } catch (e) {
       onStatusMessage(String(e));
@@ -581,6 +599,39 @@ export const DashboardView: React.FC<Props> = ({
                 : winSec?.elevated_autostart_enabled
                 ? "Автозапуск Admin: ON"
                 : "Автозапуск Admin: OFF"}
+            </button>
+            <button
+              disabled={busyAction === "shortcut"}
+              onClick={handleCreateDesktopShortcut}
+              title="Создать или обновить ярлык Unfit Venuzdonoa.lnk на Рабочем столе"
+              className="btn-cta card-sub px-3 py-2 text-xs font-semibold flex items-center gap-1.5 transition-all"
+              style={
+                hasDesktopShortcut
+                  ? {
+                      background: "rgba(16, 185, 129, 0.16)",
+                      borderColor: "var(--success)",
+                      color: "var(--success)",
+                      boxShadow: "0 0 18px -6px rgba(16, 185, 129, 0.55)",
+                    }
+                  : undefined
+              }
+            >
+              {busyAction === "shortcut" ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Создаю ярлык...
+                </>
+              ) : hasDesktopShortcut ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Ярлык на рабочем столе: Создан
+                </>
+              ) : (
+                <>
+                  <Monitor className="w-3.5 h-3.5" />
+                  Ярлык на рабочий стол
+                </>
+              )}
             </button>
             <button
               onClick={handleOpenWinSec}

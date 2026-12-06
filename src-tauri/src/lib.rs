@@ -601,6 +601,14 @@ async fn toggle_elevated_autostart(enabled: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn create_desktop_shortcut() -> Result<String, String> {
+    tokio::task::spawn_blocking(hardening::create_desktop_shortcut)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_exclusions(state: State<'_, AppState>) -> Result<Vec<ExclusionItem>, String> {
     let guard = state
         .engine
@@ -851,6 +859,11 @@ pub fn run() {
                 let _ = app.emit("tamper-alert", &sd);
             }
 
+            // Auto-create/refresh Desktop shortcut so the user can reopen Unfit Venuzdonoa easily
+            std::thread::spawn(|| {
+                let _ = hardening::ensure_desktop_shortcut();
+            });
+
             // Auto-start Real-Time File Shield, Ransomware Canary & USB Auto-Scanner in background so protection runs even when closed to tray
             start_realtime_shield_with(app.handle(), &bg_rt_engine);
             start_ransomware_shield_with(app.handle(), &bg_rt_engine);
@@ -1073,6 +1086,7 @@ pub fn run() {
             get_windows_security,
             configure_defender_exclusions,
             toggle_elevated_autostart,
+            create_desktop_shortcut,
             open_windows_security,
             open_external_url,
             get_auto_update_config,

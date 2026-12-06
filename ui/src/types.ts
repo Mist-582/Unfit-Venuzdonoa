@@ -41,6 +41,7 @@ export interface WindowsSecurityStatus {
   defender_realtime_enabled?: boolean | null;
   elevated_autostart_enabled: boolean;
   defender_exclusions_configured: boolean;
+  desktop_shortcut_exists?: boolean;
   note: string;
 }
 
