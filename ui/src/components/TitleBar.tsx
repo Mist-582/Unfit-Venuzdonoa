@@ -88,7 +88,8 @@ export const TitleBar: React.FC<Props> = ({ isAdmin, theme, onCycleTheme }) => {
         </button>
         <button
           onClick={handleClose}
-          aria-label="Close"
+          aria-label="Close to tray"
+          title="Свернуть в трей (защита продолжит работу)"
           className="w-8 h-7 rounded-md flex items-center justify-center hover:bg-rose-600 hover:text-white active:scale-90 transition-all"
           style={{ color: "var(--muted)" }}
         >

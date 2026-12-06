@@ -40,6 +40,7 @@ export interface WindowsSecurityStatus {
   registered_antiviruses: string[];
   defender_realtime_enabled?: boolean | null;
   elevated_autostart_enabled: boolean;
+  defender_exclusions_configured: boolean;
   note: string;
 }
 

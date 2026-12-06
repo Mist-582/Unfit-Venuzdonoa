@@ -87,6 +87,7 @@ export default function App() {
     let unlistenRansom: (() => void) | undefined;
     let unlistenDbAuto: (() => void) | undefined;
     let unlistenAppUpd: (() => void) | undefined;
+    let unlistenTrayRt: (() => void) | undefined;
 
     api.onScanProgress((p) => setScanProgress(p)).then((u) => (unlistenProgress = u));
     api
@@ -116,6 +117,11 @@ export default function App() {
         );
       })
       .then((u) => (unlistenAppUpd = u));
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<boolean>("tray-state-changed", () => refreshOverview())
+      )
+      .then((u) => (unlistenTrayRt = u));
 
     return () => {
       unlistenProgress?.();
@@ -123,6 +129,7 @@ export default function App() {
       unlistenRansom?.();
       unlistenDbAuto?.();
       unlistenAppUpd?.();
+      unlistenTrayRt?.();
     };
   }, []);
 

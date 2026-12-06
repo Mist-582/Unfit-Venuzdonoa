@@ -63,6 +63,7 @@ pub struct WindowsSecurityStatus {
     pub registered_antiviruses: Vec<String>,
     pub defender_realtime_enabled: Option<bool>,
     pub elevated_autostart_enabled: bool,
+    pub defender_exclusions_configured: bool,
     pub note: String,
 }
 
@@ -371,11 +372,19 @@ pub fn get_windows_security_status() -> WindowsSecurityStatus {
                 .unwrap_or(false)
         };
 
+        let candidate_paths = defender_candidate_paths();
+        let paths_ps = format_ps_path_array(&candidate_paths);
+        let check_script = build_defender_exclusions_check_script(&paths_ps);
+        let defender_exclusions_configured = run_powershell_hidden(&check_script)
+            .map(|s| s.trim().eq_ignore_ascii_case("TRUE"))
+            .unwrap_or(false);
+
         WindowsSecurityStatus {
             is_admin,
             registered_antiviruses,
             defender_realtime_enabled,
             elevated_autostart_enabled,
+            defender_exclusions_configured,
             note: "Официальная регистрация в Центре безопасности Windows (WSC) требует драйвера с подписью Microsoft MVI/ELAM. Вы можете добавить исключения Defender, включить автозапуск с правами Администратора или открыть настройки Безопасности Windows.".into(),
         }
     }
@@ -386,9 +395,38 @@ pub fn get_windows_security_status() -> WindowsSecurityStatus {
             registered_antiviruses: vec![],
             defender_realtime_enabled: None,
             elevated_autostart_enabled: false,
+            defender_exclusions_configured: false,
             note: "Windows Security Center integration is Windows-only.".into(),
         }
     }
+}
+
+fn defender_candidate_paths() -> Vec<String> {
+    let data_dir = threat_db::app_data_dir();
+    let _ = fs::create_dir_all(&data_dir);
+
+    let mut candidate_paths = vec![data_dir.to_string_lossy().to_string()];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidate_paths.push(dir.to_string_lossy().to_string());
+        }
+    }
+    for z in [r"C:\UnfitZapret", r"C:\Program Files\UnfitZapret"] {
+        if Path::new(z).exists() {
+            candidate_paths.push(z.to_string());
+        }
+    }
+    candidate_paths.sort();
+    candidate_paths.dedup();
+    candidate_paths
+}
+
+fn format_ps_path_array(paths: &[String]) -> String {
+    paths
+        .iter()
+        .map(|p| format!("'{}'", p.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub fn add_defender_exclusions() -> Result<String> {
@@ -400,28 +438,8 @@ pub fn add_defender_exclusions() -> Result<String> {
             ));
         }
 
-        let data_dir = threat_db::app_data_dir();
-        let _ = fs::create_dir_all(&data_dir);
-
-        let mut candidate_paths = vec![data_dir.to_string_lossy().to_string()];
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidate_paths.push(dir.to_string_lossy().to_string());
-            }
-        }
-        for z in [r"C:\UnfitZapret", r"C:\Program Files\UnfitZapret"] {
-            if Path::new(z).exists() {
-                candidate_paths.push(z.to_string());
-            }
-        }
-        candidate_paths.sort();
-        candidate_paths.dedup();
-
-        let paths_ps = candidate_paths
-            .iter()
-            .map(|p| format!("'{}'", p.replace('\'', "''")))
-            .collect::<Vec<_>>()
-            .join(",");
+        let candidate_paths = defender_candidate_paths();
+        let paths_ps = format_ps_path_array(&candidate_paths);
 
         let script = build_defender_exclusions_script(&paths_ps);
 
@@ -452,7 +470,7 @@ pub fn set_elevated_autostart(enabled: bool) -> Result<bool> {
             let exe = std::env::current_exe()?
                 .to_string_lossy()
                 .to_string();
-            let tr = format!("\"{exe}\"");
+            let tr = format!("\"{exe}\" --tray");
             let out = std::process::Command::new("schtasks")
                 .args([
                     "/Create",
@@ -562,6 +580,36 @@ if ($verified -gt 0 -or $added -gt 0) {{
     )
 }
 
+pub fn build_defender_exclusions_check_script(paths_ps: &str) -> String {
+    format!(
+        r#"$paths = @({paths_ps})
+$pref = Get-MpPreference -ErrorAction SilentlyContinue
+if (-not $pref) {{
+    Write-Output "FALSE"
+    exit 0
+}}
+$curPaths = @($pref.ExclusionPath | Where-Object {{ $_ }} | ForEach-Object {{ $_.ToString().TrimEnd('\').ToLowerInvariant() }})
+$curProcs = @($pref.ExclusionProcess | Where-Object {{ $_ }} | ForEach-Object {{ $_.ToString().ToLowerInvariant() }})
+$found = $false
+foreach ($p in $paths) {{
+    $norm = $p.TrimEnd('\').ToLowerInvariant()
+    if ($curPaths -contains $norm) {{
+        $found = $true
+        break
+    }}
+}}
+if (-not $found) {{
+    foreach ($pr in @('unfit-venuzdonoa.exe','unfit-venuzdonoa-college.exe')) {{
+        if ($curProcs -contains $pr) {{
+            $found = $true
+            break
+        }}
+    }}
+}}
+if ($found) {{ Write-Output "TRUE" }} else {{ Write-Output "FALSE" }}"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,6 +620,15 @@ mod tests {
         assert!(!s.contains("$added:"));
         assert!(!s.contains("$verified:"));
         assert!(s.contains("OK|$added|$verified"));
+    }
+
+    #[test]
+    fn test_defender_check_script_syntax_markers() {
+        let s = build_defender_exclusions_check_script(r"'C:\UnfitZapret'");
+        assert!(s.contains("Get-MpPreference"));
+        assert!(s.contains(r#"Write-Output "TRUE""#));
+        assert!(s.contains(r#"Write-Output "FALSE""#));
+        assert!(!s.contains("$found:"));
     }
 
     #[test]

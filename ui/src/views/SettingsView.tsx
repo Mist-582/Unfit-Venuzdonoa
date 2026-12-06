@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Cloud, Download, Palette, Plus, RefreshCw, Server, ShieldCheck, Trash2 } from "lucide-react";
+import { Check, Cloud, Download, Palette, Plus, RefreshCw, Server, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type {
   AppOverview,
@@ -67,6 +67,7 @@ export const SettingsView: React.FC<Props> = ({
   const [mbKey, setMbKey] = useState("");
   const [exclusions, setExclusions] = useState<ExclusionItem[]>([]);
   const [newExclusion, setNewExclusion] = useState("");
+  const [justAddedExclusion, setJustAddedExclusion] = useState(false);
   const [autoCfg, setAutoCfg] = useState<AutoUpdateConfig>({
     auto_db_update: true,
     db_interval_hours: 6,
@@ -102,6 +103,8 @@ export const SettingsView: React.FC<Props> = ({
       const updated = await api.addExclusion(newExclusion.trim());
       setExclusions(updated);
       setNewExclusion("");
+      setJustAddedExclusion(true);
+      setTimeout(() => setJustAddedExclusion(false), 2200);
       onStatusMessage("Исключение добавлено в белый список.");
     } catch (e) {
       onStatusMessage(String(e));
@@ -263,11 +266,23 @@ export const SettingsView: React.FC<Props> = ({
           />
           <button
             onClick={handleAddExclusion}
-            className="btn-cta px-4 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5"
-            style={{ background: "var(--primary)", color: "#fff" }}
+            className="btn-cta px-4 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+            style={{
+              background: justAddedExclusion ? "var(--success)" : "var(--primary)",
+              color: "#fff",
+            }}
           >
-            <Plus className="w-3.5 h-3.5" />
-            Добавить
+            {justAddedExclusion ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                Добавлено
+              </>
+            ) : (
+              <>
+                <Plus className="w-3.5 h-3.5" />
+                Добавить
+              </>
+            )}
           </button>
         </div>
 

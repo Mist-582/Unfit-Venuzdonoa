@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
+  CheckCircle2,
   Cpu,
   Database,
   ExternalLink,
   Flame,
   Globe,
   HardDrive,
+  Loader2,
   Lock,
   Play,
   Shield,
@@ -59,6 +61,9 @@ export const DashboardView: React.FC<Props> = ({
 }) => {
   const [winSec, setWinSec] = useState<WindowsSecurityStatus | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [defenderExcludedLocal, setDefenderExcludedLocal] = useState(false);
+  const isDefenderExcluded =
+    defenderExcludedLocal || Boolean(winSec?.defender_exclusions_configured);
 
   const loadWinSec = async () => {
     try {
@@ -76,6 +81,7 @@ export const DashboardView: React.FC<Props> = ({
     setBusyAction("defender");
     try {
       const msg = await api.configureDefenderExclusions();
+      setDefenderExcludedLocal(true);
       onStatusMessage(msg);
       loadWinSec();
     } catch (e) {
@@ -335,9 +341,39 @@ export const DashboardView: React.FC<Props> = ({
             <button
               disabled={busyAction === "defender"}
               onClick={handleAddExclusions}
-              className="btn-cta card-sub px-3 py-2 text-xs font-semibold"
+              title={
+                isDefenderExcluded
+                  ? "Исключения Windows Defender для Unfit Venuzdonoa и Unfit-Zapret активны (нажмите, чтобы перепроверить)"
+                  : "Добавить Unfit Venuzdonoa и Unfit-Zapret в исключения Windows Defender"
+              }
+              className="btn-cta card-sub px-3 py-2 text-xs font-semibold flex items-center gap-1.5 transition-all"
+              style={
+                isDefenderExcluded
+                  ? {
+                      background: "rgba(16, 185, 129, 0.16)",
+                      borderColor: "var(--success)",
+                      color: "var(--success)",
+                      boxShadow: "0 0 18px -6px rgba(16, 185, 129, 0.55)",
+                    }
+                  : undefined
+              }
             >
-              {busyAction === "defender" ? "Добавляю в Defender..." : "Исключения Defender"}
+              {busyAction === "defender" ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Добавляю в Defender...
+                </>
+              ) : isDefenderExcluded ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Исключения Defender: Добавлено
+                </>
+              ) : (
+                <>
+                  <Shield className="w-3.5 h-3.5" />
+                  Исключения Defender
+                </>
+              )}
             </button>
             <button
               onClick={() => onNavigate("settings")}

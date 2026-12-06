@@ -602,12 +602,42 @@ pub fn run() {
     };
 
     let bg_engine = Arc::clone(&engine);
+    let bg_rt_engine = Arc::clone(&engine);
     let bg_cfg_db = Arc::clone(&update_cfg);
     let bg_cfg_app = Arc::clone(&update_cfg);
 
     tauri::Builder::default()
         .manage(app_state)
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(move |app| {
+            // Auto-start Real-Time File Shield in background so protection runs even when closed to tray
+            if let Ok(mut rt) = bg_rt_engine.realtime.lock() {
+                if !rt.is_running() {
+                    let eng_ref = Arc::clone(&bg_rt_engine);
+                    let app_rt = app.handle().clone();
+                    rt.start(
+                        Arc::clone(&bg_rt_engine.db),
+                        Arc::clone(&bg_rt_engine.yara),
+                        move |finding| {
+                            eng_ref.record_threat(finding.clone());
+                            let _ = app_rt.emit("threat-detected", &finding);
+                        },
+                    );
+                }
+            }
+
+            // If launched at Windows logon via `--tray` / `--minimized`, start quietly in tray
+            if std::env::args().any(|a| a == "--tray" || a == "--minimized") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+
             // Background Threat DB Auto-Updater
             let app_db = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -669,36 +699,78 @@ pub fn run() {
                 }
             });
 
-            let open_i = MenuItem::with_id(app, "open", "Open Unfit Venuzdonoa", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &quit_i])?;
+            let open_i = MenuItem::with_id(app, "open", "Открыть Unfit Venuzdonoa", true, None::<&str>)?;
+            let rt_i = MenuItem::with_id(
+                app,
+                "toggle_rt",
+                "Вкл / Выкл Real-Time защиту",
+                true,
+                None::<&str>,
+            )?;
+            let quit_i = MenuItem::with_id(app, "quit", "Выйти полностью", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_i, &rt_i, &quit_i])?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
-                let _tray = TrayIconBuilder::new()
+                let _tray = TrayIconBuilder::with_id("unfit-venuzdonoa-tray")
                     .icon(icon)
                     .menu(&menu)
-                    .tooltip("Unfit Venuzdonoa — Endpoint Security")
+                    .tooltip("Unfit Venuzdonoa — Защита активна в фоне")
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "open" => {
                             if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.unminimize();
                                 let _ = w.show();
                                 let _ = w.set_focus();
                             }
                         }
+                        "toggle_rt" => {
+                            let state = app.state::<AppState>();
+                            if let Ok(mut rt) = state.engine.realtime.lock() {
+                                if rt.is_running() {
+                                    rt.stop();
+                                } else {
+                                    let eng_ref = Arc::clone(&state.engine);
+                                    let app_rt = app.clone();
+                                    rt.start(
+                                        Arc::clone(&state.engine.db),
+                                        Arc::clone(&state.engine.yara),
+                                        move |finding| {
+                                            eng_ref.record_threat(finding.clone());
+                                            let _ = app_rt.emit("threat-detected", &finding);
+                                        },
+                                    );
+                                }
+                                let _ = app.emit("tray-state-changed", rt.is_running());
+                            }
+                        }
                         "quit" => {
+                            let state = app.state::<AppState>();
+                            if let Ok(mut rt) = state.engine.realtime.lock() {
+                                rt.stop();
+                            }
+                            if let Ok(mut rw) = state.engine.ransomware.lock() {
+                                rw.disable();
+                            }
                             app.exit(0);
                         }
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
-                        if let TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        } = event
-                        {
+                        let show_main = matches!(
+                            event,
+                            TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } | TrayIconEvent::DoubleClick {
+                                button: MouseButton::Left,
+                                ..
+                            }
+                        );
+                        if show_main {
                             let app = tray.app_handle();
                             if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.unminimize();
                                 let _ = w.show();
                                 let _ = w.set_focus();
                             }
