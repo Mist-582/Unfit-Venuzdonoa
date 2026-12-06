@@ -1,4 +1,5 @@
 pub mod ai_engine;
+pub mod exclusions;
 pub mod hardening;
 pub mod network_shield;
 pub mod process_guard;
@@ -22,6 +23,7 @@ pub struct AntivirusEngine {
     pub yara: Arc<RwLock<Arc<YaraScanner>>>,
     pub yara_loaded_files: Arc<RwLock<usize>>,
     pub eco: Arc<RwLock<EcoConfig>>,
+    pub exclusions: Arc<RwLock<exclusions::ExclusionsConfig>>,
     pub realtime: Arc<Mutex<realtime::RealtimeShield>>,
     pub ransomware: Arc<Mutex<ransomware::RansomwareShield>>,
     pub recent_threats: Arc<RwLock<Vec<ThreatFinding>>>,
@@ -43,6 +45,7 @@ impl AntivirusEngine {
             yara: Arc::new(RwLock::new(Arc::new(compiled.scanner))),
             yara_loaded_files: Arc::new(RwLock::new(compiled.loaded_rule_files)),
             eco: Arc::new(RwLock::new(EcoConfig::default())),
+            exclusions: Arc::new(RwLock::new(exclusions::ExclusionsConfig::load())),
             realtime: Arc::new(Mutex::new(realtime::RealtimeShield::new())),
             ransomware: Arc::new(Mutex::new(ransomware::RansomwareShield::new())),
             recent_threats: Arc::new(RwLock::new(Vec::new())),

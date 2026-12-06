@@ -64,7 +64,12 @@ pub fn list_active_connections(db: &ThreatDatabase) -> Vec<NetworkConnectionEntr
     let mut entries = Vec::new();
     #[cfg(windows)]
     {
-        if let Ok(output) = Command::new("netstat").args(["-ano"]).output() {
+        use std::os::windows::process::CommandExt;
+        if let Ok(output) = Command::new("netstat")
+            .args(["-ano"])
+            .creation_flags(0x0800_0000)
+            .output()
+        {
             let text = String::from_utf8_lossy(&output.stdout);
             for line in text.lines() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
@@ -139,6 +144,7 @@ pub fn block_ip_in_firewall(ip: &str) -> Result<String> {
     let rule_name = format!("UnfitVenuzdonoa_Block_{}", parsed.to_string().replace(':', "_"));
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let out = Command::new("netsh")
             .args([
                 "advfirewall",
@@ -150,6 +156,7 @@ pub fn block_ip_in_firewall(ip: &str) -> Result<String> {
                 "action=block",
                 &format!("remoteip={parsed}"),
             ])
+            .creation_flags(0x0800_0000)
             .output()?;
         if !out.status.success() {
             let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();

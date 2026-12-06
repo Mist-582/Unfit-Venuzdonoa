@@ -221,6 +221,13 @@ export interface CloudLookupResult {
   raw_summary: string;
 }
 
+export interface ExclusionItem {
+  value: string;
+  kind: string;
+  builtin: boolean;
+  note: string;
+}
+
 export interface UpdateCheckResult {
   current_version: string;
   latest_version: string;

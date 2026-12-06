@@ -1,3 +1,4 @@
+use engine_core::exclusions::ExclusionItem;
 use engine_core::hardening::{
     self, AutorunEntry, CleanerReport, ShredReport, SystemHealth, UsbDriveInfo,
     WindowsSecurityStatus,
@@ -458,18 +459,62 @@ fn dismiss_recent_threat(state: State<'_, AppState>, file_path: String) {
 }
 
 #[tauri::command]
-fn get_windows_security() -> WindowsSecurityStatus {
-    hardening::get_windows_security_status()
+async fn get_windows_security() -> Result<WindowsSecurityStatus, String> {
+    tokio::task::spawn_blocking(hardening::get_windows_security_status)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn configure_defender_exclusions() -> Result<String, String> {
-    hardening::add_defender_exclusions().map_err(|e| e.to_string())
+async fn configure_defender_exclusions() -> Result<String, String> {
+    tokio::task::spawn_blocking(hardening::add_defender_exclusions)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn toggle_elevated_autostart(enabled: bool) -> Result<bool, String> {
-    hardening::set_elevated_autostart(enabled).map_err(|e| e.to_string())
+async fn toggle_elevated_autostart(enabled: bool) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || hardening::set_elevated_autostart(enabled))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_exclusions(state: State<'_, AppState>) -> Result<Vec<ExclusionItem>, String> {
+    let guard = state
+        .engine
+        .exclusions
+        .read()
+        .map_err(|_| "Exclusions lock poisoned".to_string())?;
+    Ok(guard.list_all())
+}
+
+#[tauri::command]
+fn add_exclusion(
+    state: State<'_, AppState>,
+    value: String,
+) -> Result<Vec<ExclusionItem>, String> {
+    let mut guard = state
+        .engine
+        .exclusions
+        .write()
+        .map_err(|_| "Exclusions lock poisoned".to_string())?;
+    guard.add_user_exclusion(&value).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_exclusion(
+    state: State<'_, AppState>,
+    value: String,
+) -> Result<Vec<ExclusionItem>, String> {
+    let mut guard = state
+        .engine
+        .exclusions
+        .write()
+        .map_err(|_| "Exclusions lock poisoned".to_string())?;
+    guard.remove_user_exclusion(&value).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -588,6 +633,9 @@ pub fn run() {
             configure_defender_exclusions,
             toggle_elevated_autostart,
             open_windows_security,
+            list_exclusions,
+            add_exclusion,
+            remove_exclusion,
             run_asm_benchmark,
         ])
         .run(tauri::generate_context!())

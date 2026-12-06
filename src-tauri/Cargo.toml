@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Unfit Venuzdonoa — Demon King Desktop Antivirus Suite (Tauri v2)"
+description = "Unfit Venuzdonoa — Abolisher of Threats Antivirus Suite (Tauri v2)"
 
 [features]
 default = ["custom-protocol"]

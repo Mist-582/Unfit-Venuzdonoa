@@ -36,7 +36,12 @@ pub fn list_processes_with_risk() -> Vec<ProcessEntry> {
             .collect::<Vec<_>>()
             .join(" ");
 
-        let (risk_score, risk_reasons) = score_process_behavior(&name, &exe_path, &cmdline);
+        let excl = crate::exclusions::ExclusionsConfig::load();
+        let (risk_score, risk_reasons) = if excl.is_process_excluded(&name, &exe_path) {
+            (0.0, Vec::new())
+        } else {
+            score_process_behavior(&name, &exe_path, &cmdline)
+        };
         out.push(ProcessEntry {
             pid: pid.as_u32(),
             name,

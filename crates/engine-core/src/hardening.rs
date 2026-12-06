@@ -297,9 +297,11 @@ pub fn get_system_health() -> SystemHealth {
 fn check_is_admin() -> bool {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
         Command::new("net")
             .arg("session")
+            .creation_flags(0x0800_0000)
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
@@ -389,20 +391,81 @@ pub fn get_windows_security_status() -> WindowsSecurityStatus {
 pub fn add_defender_exclusions() -> Result<String> {
     #[cfg(windows)]
     {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
-            .unwrap_or_default();
-        let data_dir = threat_db::app_data_dir().to_string_lossy().to_string();
-        let mut paths = Vec::new();
-        if !exe_dir.is_empty() {
-            paths.push(format!("'{}'", exe_dir.replace('\'', "''")));
+        if !check_is_admin() {
+            return Err(anyhow!(
+                "Требуются права Администратора! Перезапустите Unfit Venuzdonoa от имени Администратора."
+            ));
         }
-        paths.push(format!("'{}'", data_dir.replace('\'', "''")));
-        let cmd = format!("Add-MpPreference -ExclusionPath {}", paths.join(","));
-        run_powershell_hidden(&cmd)?;
+
+        let data_dir = threat_db::app_data_dir();
+        let _ = fs::create_dir_all(&data_dir);
+
+        let mut candidate_paths = vec![data_dir.to_string_lossy().to_string()];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidate_paths.push(dir.to_string_lossy().to_string());
+            }
+        }
+        for z in [r"C:\UnfitZapret", r"C:\Program Files\UnfitZapret"] {
+            if Path::new(z).exists() {
+                candidate_paths.push(z.to_string());
+            }
+        }
+        candidate_paths.sort();
+        candidate_paths.dedup();
+
+        let paths_ps = candidate_paths
+            .iter()
+            .map(|p| format!("'{}'", p.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let script = format!(
+            r#"$svc = Get-Service WinDefend -ErrorAction SilentlyContinue
+if (-not $svc -or $svc.Status -ne 'Running') {{
+    Write-Output "DEFENDER_INACTIVE"
+    exit 0
+}}
+$paths = @({paths_ps})
+$procs = @('Unfit-Venuzdonoa.exe','Unfit-Venuzdonoa-College.exe','unfit-cli.exe','Unfit-Zapret.exe','winws.exe','winws2.exe')
+$added = 0
+$errs = @()
+foreach ($p in $paths) {{
+    if (Test-Path -LiteralPath $p) {{
+        try {{ Add-MpPreference -ExclusionPath $p -ErrorAction Stop; $added++ }}
+        catch {{ $errs += $_.Exception.Message }}
+    }}
+}}
+foreach ($pr in $procs) {{
+    try {{ Add-MpPreference -ExclusionProcess $pr -ErrorAction Stop }}
+    catch {{}}
+}}
+$cur = (Get-MpPreference -ErrorAction SilentlyContinue).ExclusionPath
+$verified = 0
+if ($cur) {{
+    foreach ($p in $paths) {{
+        if ($cur -contains $p) {{ $verified++ }}
+    }}
+}}
+if ($verified -gt 0 -or $added -gt 0) {{
+    Write-Output "OK:$added:$verified"
+}} else {{
+    $msg = ($errs | Select-Object -Unique) -join '; '
+    Write-Error "Не удалось добавить исключения Defender ($msg)"
+    exit 1
+}}"#
+        );
+
+        let out = run_powershell_hidden(&script)?;
+        if out.trim() == "DEFENDER_INACTIVE" {
+            return Ok(
+                "Служба Windows Defender неактивна (управляется сторонним АВ). Исключения Unfit-Zapret активны внутри Unfit Venuzdonoa."
+                    .into(),
+            );
+        }
         Ok(format!(
-            "Исключения Windows Defender добавлены для Unfit Venuzdonoa ({data_dir})."
+            "Исключения Windows Defender применены для Unfit Venuzdonoa и Unfit-Zapret ({}).",
+            candidate_paths.join(", ")
         ))
     }
     #[cfg(not(windows))]

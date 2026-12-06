@@ -18,7 +18,7 @@ const THEME_PALETTES: Record<
     primary: 0xe11d48,
     secondary: 0x8b5cf6,
     core: 0xf43f5e,
-    metal: 0x1e152c,
+    metal: 0x1a1226,
   },
   delzogade: {
     primary: 0xf59e0b,
@@ -80,61 +80,79 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
     renderer.setPixelRatio(dpr);
     renderer.setSize(size, size);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.25;
+    renderer.toneMappingExposure = 1.28;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
-    camera.position.set(0, 0.15, 6.2);
+    const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+    // Centered at Y=0 and pulled back so all 3 tilted rings never clip the canvas border
+    camera.position.set(0, 0, 7.6);
 
     const root = new THREE.Group();
     scene.add(root);
 
-    // Lighting rig (PBR Obsidian + Specular Rim)
-    const ambient = new THREE.AmbientLight(0xffffff, 0.55);
+    // Lighting rig
+    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
 
-    const keyLight = new THREE.PointLight(0xe11d48, 22, 18);
-    keyLight.position.set(2.8, 2.6, 3.8);
+    const keyLight = new THREE.PointLight(0xe11d48, 24, 20);
+    keyLight.position.set(2.8, 2.6, 4.2);
     scene.add(keyLight);
 
-    const rimLight = new THREE.PointLight(0x8b5cf6, 18, 18);
-    rimLight.position.set(-3.2, -2.2, 2.8);
+    const rimLight = new THREE.PointLight(0x8b5cf6, 20, 20);
+    rimLight.position.set(-3.2, -2.2, 3.2);
     scene.add(rimLight);
 
-    const topSpot = new THREE.DirectionalLight(0xffffff, 1.35);
+    const topSpot = new THREE.DirectionalLight(0xffffff, 1.4);
     topSpot.position.set(0.5, 4, 4);
     scene.add(topSpot);
 
-    // 1. Sculpted Metallic Obsidian Core Crystal
-    const crystalGeo = new THREE.OctahedronGeometry(0.92, 0);
-    crystalGeo.scale(0.86, 1.28, 0.62);
-    const crystalMat = new THREE.MeshStandardMaterial({
-      color: 0x1a1326,
-      metalness: 0.88,
-      roughness: 0.16,
+    // 1. Venuzdonoa Sword-Crystal Core Group
+    const swordGroup = new THREE.Group();
+    root.add(swordGroup);
+
+    const bladeGeo = new THREE.OctahedronGeometry(0.76, 0);
+    bladeGeo.scale(0.42, 1.48, 0.24);
+    const bladeMat = new THREE.MeshStandardMaterial({
+      color: 0x1a1226,
+      metalness: 0.9,
+      roughness: 0.15,
       emissive: 0xe11d48,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.42,
       flatShading: true,
     });
-    const crystal = new THREE.Mesh(crystalGeo, crystalMat);
-    root.add(crystal);
+    const bladeMesh = new THREE.Mesh(bladeGeo, bladeMat);
+    swordGroup.add(bladeMesh);
 
-    // 2. Inner Glowing Wireframe Lattice
-    const innerWireGeo = new THREE.OctahedronGeometry(0.98, 0);
-    innerWireGeo.scale(0.88, 1.3, 0.64);
-    const innerWireMat = new THREE.MeshBasicMaterial({
+    const wireGeo = new THREE.OctahedronGeometry(0.8, 0);
+    wireGeo.scale(0.44, 1.52, 0.26);
+    const wireMat = new THREE.MeshBasicMaterial({
       color: 0xf43f5e,
       wireframe: true,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.65,
     });
-    const innerWire = new THREE.Mesh(innerWireGeo, innerWireMat);
-    root.add(innerWire);
+    const wireMesh = new THREE.Mesh(wireGeo, wireMat);
+    swordGroup.add(wireMesh);
 
-    // 3. Holographic Geodesic Energy Shield Shell
-    const shellGeo = new THREE.IcosahedronGeometry(1.42, 1);
+    // Metallic Crossguard
+    const guardGeo = new THREE.OctahedronGeometry(0.48, 0);
+    guardGeo.scale(1.45, 0.24, 0.35);
+    const guardMat = new THREE.MeshStandardMaterial({
+      color: 0x2a1f3d,
+      metalness: 0.92,
+      roughness: 0.18,
+      emissive: 0x8b5cf6,
+      emissiveIntensity: 0.35,
+      flatShading: true,
+    });
+    const guardMesh = new THREE.Mesh(guardGeo, guardMat);
+    guardMesh.position.y = -0.36;
+    swordGroup.add(guardMesh);
+
+    // 2. Geodesic Barrier Sphere
+    const shellGeo = new THREE.IcosahedronGeometry(1.16, 1);
     const shellMat = new THREE.MeshBasicMaterial({
       color: 0x8b5cf6,
       wireframe: true,
@@ -144,45 +162,45 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
     const shell = new THREE.Mesh(shellGeo, shellMat);
     root.add(shell);
 
-    // 4. Three Tilted 3D Gyroscopic Arcane Rings
-    const ring1Geo = new THREE.TorusGeometry(1.75, 0.032, 14, 96);
+    // 3. Three Gyroscopic Rings (sized cleanly inside 7.6 camera frustum)
+    const ring1Geo = new THREE.TorusGeometry(1.4, 0.028, 14, 96);
     const ring1Mat = new THREE.MeshStandardMaterial({
       color: 0xe11d48,
       emissive: 0xe11d48,
-      emissiveIntensity: 0.65,
-      metalness: 0.75,
-      roughness: 0.22,
+      emissiveIntensity: 0.7,
+      metalness: 0.78,
+      roughness: 0.2,
     });
     const ring1 = new THREE.Mesh(ring1Geo, ring1Mat);
     ring1.rotation.x = Math.PI * 0.28;
     root.add(ring1);
 
-    const ring2Geo = new THREE.TorusGeometry(2.02, 0.022, 12, 96);
+    const ring2Geo = new THREE.TorusGeometry(1.64, 0.024, 14, 96);
     const ring2Mat = new THREE.MeshStandardMaterial({
       color: 0x8b5cf6,
       emissive: 0x8b5cf6,
-      emissiveIntensity: 0.6,
-      metalness: 0.8,
-      roughness: 0.2,
+      emissiveIntensity: 0.65,
+      metalness: 0.82,
+      roughness: 0.18,
     });
     const ring2 = new THREE.Mesh(ring2Geo, ring2Mat);
     ring2.rotation.y = Math.PI * 0.34;
     ring2.rotation.x = -Math.PI * 0.22;
     root.add(ring2);
 
-    const ring3Geo = new THREE.TorusGeometry(2.26, 0.015, 10, 84);
+    const ring3Geo = new THREE.TorusGeometry(1.86, 0.015, 10, 88);
     const ring3Mat = new THREE.MeshBasicMaterial({
       color: 0xf43f5e,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.45,
     });
     const ring3 = new THREE.Mesh(ring3Geo, ring3Mat);
-    ring3.rotation.x = Math.PI * 0.45;
+    ring3.rotation.x = Math.PI * 0.44;
     ring3.rotation.y = -Math.PI * 0.18;
     root.add(ring3);
 
-    // 5. Kinetic Click Shockwave Ring
-    const waveGeo = new THREE.TorusGeometry(1.1, 0.025, 10, 64);
+    // 4. Click Shockwave Ring
+    const waveGeo = new THREE.TorusGeometry(0.92, 0.024, 10, 64);
     const waveMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
@@ -191,11 +209,11 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
     const shockwave = new THREE.Mesh(waveGeo, waveMat);
     root.add(shockwave);
 
-    // 6. Orbiting 3D Arcane Particles
+    // 5. Orbiting Arcane Particles
     const particleCount = 90;
     const positions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i++) {
-      const r = 1.65 + Math.random() * 1.15;
+      const r = 1.25 + Math.random() * 0.68;
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
       positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
@@ -206,23 +224,22 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
     pGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     const pMat = new THREE.PointsMaterial({
       color: 0xf43f5e,
-      size: 0.055,
+      size: 0.052,
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.85,
       blending: THREE.AdditiveBlending,
     });
     const particles = new THREE.Points(pGeo, pMat);
     root.add(particles);
 
-    // Pointer tilt tracking
     let targetTiltX = 0;
     let targetTiltY = 0;
     const onMove = (e: MouseEvent) => {
       const rect = container.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
-      targetTiltY = nx * 0.42;
-      targetTiltX = ny * 0.34;
+      targetTiltY = nx * 0.36;
+      targetTiltX = ny * 0.3;
     };
     const onLeave = () => {
       targetTiltX = 0;
@@ -247,9 +264,10 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
       const primaryHex = alertMode ? 0xef4444 : pal.primary;
       const secondaryHex = alertMode ? 0xf59e0b : pal.secondary;
 
-      crystalMat.color.setHex(pal.metal);
-      crystalMat.emissive.setHex(primaryHex);
-      innerWireMat.color.setHex(alertMode ? 0xf87171 : pal.core);
+      bladeMat.color.setHex(pal.metal);
+      bladeMat.emissive.setHex(primaryHex);
+      wireMat.color.setHex(alertMode ? 0xf87171 : pal.core);
+      guardMat.emissive.setHex(secondaryHex);
       shellMat.color.setHex(secondaryHex);
       ring1Mat.color.setHex(primaryHex);
       ring1Mat.emissive.setHex(primaryHex);
@@ -266,13 +284,12 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
         ? 2.8
         : activeRef.current
         ? 1.0
-        : 0.42;
+        : 0.45;
 
-      // Kinetic pulse decay
       if (pulseRef.current > 0.01) {
         pulseRef.current *= 0.92;
         const p = 1.0 - pulseRef.current;
-        shockwave.scale.setScalar(1.0 + p * 1.9);
+        shockwave.scale.setScalar(1.0 + p * 1.15);
         waveMat.opacity = pulseRef.current * 0.85;
         waveMat.color.setHex(primaryHex);
       } else {
@@ -280,14 +297,12 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
         waveMat.opacity = 0;
       }
 
-      crystal.rotation.y += dt * 0.75 * speedMult + pulseRef.current * 0.14;
-      crystal.position.y = Math.sin(t * 1.8) * 0.08;
-      innerWire.rotation.copy(crystal.rotation);
-      innerWire.position.copy(crystal.position);
+      swordGroup.rotation.y += dt * 0.85 * speedMult + pulseRef.current * 0.14;
+      swordGroup.position.y = Math.sin(t * 1.8) * 0.06;
 
       shell.rotation.y -= dt * 0.32 * speedMult;
       shell.rotation.x += dt * 0.18 * speedMult;
-      const breath = 1.0 + Math.sin(t * 2.4) * 0.035 + pulseRef.current * 0.12;
+      const breath = 1.0 + Math.sin(t * 2.4) * 0.03 + pulseRef.current * 0.1;
       shell.scale.setScalar(breath);
 
       ring1.rotation.z += dt * 0.95 * speedMult;
@@ -297,9 +312,8 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
       ring3.rotation.z += dt * 0.48 * speedMult;
 
       particles.rotation.y += dt * 0.28 * speedMult;
-      particles.rotation.x = Math.sin(t * 0.5) * 0.15;
+      particles.rotation.x = Math.sin(t * 0.5) * 0.14;
 
-      // Smooth pointer parallax inertia
       root.rotation.x += (targetTiltX - root.rotation.x) * 0.08;
       root.rotation.y += (targetTiltY - root.rotation.y) * 0.08;
 
@@ -312,10 +326,12 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
       cancelAnimationFrame(rafId);
       container.removeEventListener("mousemove", onMove);
       container.removeEventListener("mouseleave", onLeave);
-      crystalGeo.dispose();
-      crystalMat.dispose();
-      innerWireGeo.dispose();
-      innerWireMat.dispose();
+      bladeGeo.dispose();
+      bladeMat.dispose();
+      wireGeo.dispose();
+      wireMat.dispose();
+      guardGeo.dispose();
+      guardMat.dispose();
       shellGeo.dispose();
       shellMat.dispose();
       ring1Geo.dispose();
@@ -363,7 +379,7 @@ export const VenuzdonoaCore3D: React.FC<Props> = ({
       <div
         ref={containerRef}
         onClick={triggerPulse}
-        title="Нажмите на 3D-ядро для энергетического импульса"
+        title="Нажмите на 3D-меч Венозднора для энергетического импульса"
         className="relative z-10 cursor-pointer transition-transform active:scale-95"
         style={{ width: size, height: size }}
       />

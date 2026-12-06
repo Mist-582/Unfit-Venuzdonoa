@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { Cloud, Download, Palette, RefreshCw, Server } from "lucide-react";
+import { Cloud, Download, Palette, Plus, RefreshCw, Server, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type {
   AppOverview,
   EcoConfig,
+  ExclusionItem,
   FeedDescriptor,
   FeedUpdateReport,
   ThemeId,
@@ -22,8 +23,8 @@ interface Props {
 const THEMES: { id: ThemeId; name: string; desc: string; colors: [string, string, string] }[] = [
   {
     id: "venuzdonoa",
-    name: "Venuzdonoa (Владыка Демонов)",
-    desc: "Обсидиановая бездна, кровавый багрянец и фиолетовая магия Дельзогейда",
+    name: "Venuzdonoa (Сокрушитель Законов)",
+    desc: "Меч, сокрушающий законы: обсидиановая бездна, багровое пламя и фиолетовая магия Дельзогейда",
     colors: ["#07050a", "#e11d48", "#8b5cf6"],
   },
   {
@@ -63,10 +64,35 @@ export const SettingsView: React.FC<Props> = ({
   const [kasperskyKey, setKasperskyKey] = useState("");
   const [vtKey, setVtKey] = useState("");
   const [mbKey, setMbKey] = useState("");
+  const [exclusions, setExclusions] = useState<ExclusionItem[]>([]);
+  const [newExclusion, setNewExclusion] = useState("");
 
   useEffect(() => {
     api.getFeedsCatalog().then(setFeeds).catch(() => {});
+    api.listExclusions().then(setExclusions).catch(() => {});
   }, []);
+
+  const handleAddExclusion = async () => {
+    if (!newExclusion.trim()) return;
+    try {
+      const updated = await api.addExclusion(newExclusion.trim());
+      setExclusions(updated);
+      setNewExclusion("");
+      onStatusMessage("Исключение добавлено в белый список.");
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
+
+  const handleRemoveExclusion = async (val: string) => {
+    try {
+      const updated = await api.removeExclusion(val);
+      setExclusions(updated);
+      onStatusMessage("Пользовательское исключение удалено.");
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
 
   const handleSyncDb = async () => {
     setSyncing(true);
@@ -189,6 +215,70 @@ export const SettingsView: React.FC<Props> = ({
         >
           Сохранить параметры Eco-Core
         </button>
+      </div>
+
+      {/* Exclusions / Whitelist */}
+      <div className="card-panel p-5 space-y-3">
+        <div>
+          <h3 className="font-semibold text-base flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4" style={{ color: "var(--success)" }} />
+            Белый список и исключения (Unfit-Zapret защищен)
+          </h3>
+          <p className="text-xs mt-0.5" style={{ color: "var(--muted)" }}>
+            Программы и папки из этого списка полностью пропускаются сканером, Real-Time щитом и Process Guard.
+          </p>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={newExclusion}
+            onChange={(e) => setNewExclusion(e.target.value)}
+            placeholder="Путь к папке или имя файла (например D:\Tools\app.exe)"
+            className="flex-1 px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+          />
+          <button
+            onClick={handleAddExclusion}
+            className="btn-cta px-4 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5"
+            style={{ background: "var(--primary)", color: "#fff" }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Добавить
+          </button>
+        </div>
+
+        <div className="space-y-1.5 max-h-48 overflow-y-auto text-xs">
+          {exclusions.map((item) => (
+            <div
+              key={item.value}
+              className="card-sub px-3 py-2 flex items-center justify-between gap-2"
+            >
+              <div className="min-w-0">
+                <div className="font-mono font-semibold truncate">{item.value}</div>
+                <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  {item.kind} · {item.note}
+                </div>
+              </div>
+              {item.builtin ? (
+                <span
+                  className="px-2 py-0.5 rounded font-bold shrink-0"
+                  style={{ background: "rgba(16,185,129,0.18)", color: "var(--success)" }}
+                >
+                  Built-in
+                </span>
+              ) : (
+                <button
+                  onClick={() => handleRemoveExclusion(item.value)}
+                  className="p-1.5 rounded hover:bg-white/10 shrink-0"
+                  style={{ color: "var(--danger)" }}
+                  title="Удалить исключение"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Threat DB Sync */}

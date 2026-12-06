@@ -58,6 +58,7 @@ export const DashboardView: React.FC<Props> = ({
   onStatusMessage,
 }) => {
   const [winSec, setWinSec] = useState<WindowsSecurityStatus | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const loadWinSec = async () => {
     try {
@@ -72,17 +73,21 @@ export const DashboardView: React.FC<Props> = ({
   }, []);
 
   const handleAddExclusions = async () => {
+    setBusyAction("defender");
     try {
       const msg = await api.configureDefenderExclusions();
       onStatusMessage(msg);
       loadWinSec();
     } catch (e) {
       onStatusMessage(String(e));
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleToggleAutostart = async () => {
     if (!winSec) return;
+    setBusyAction("autostart");
     try {
       const next = await api.toggleElevatedAutostart(!winSec.elevated_autostart_enabled);
       onStatusMessage(
@@ -93,6 +98,8 @@ export const DashboardView: React.FC<Props> = ({
       loadWinSec();
     } catch (e) {
       onStatusMessage(String(e));
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -326,12 +333,21 @@ export const DashboardView: React.FC<Props> = ({
 
           <div className="flex flex-wrap gap-2">
             <button
+              disabled={busyAction === "defender"}
               onClick={handleAddExclusions}
               className="btn-cta card-sub px-3 py-2 text-xs font-semibold"
             >
-              Исключения Defender
+              {busyAction === "defender" ? "Добавляю в Defender..." : "Исключения Defender"}
             </button>
             <button
+              onClick={() => onNavigate("settings")}
+              className="btn-cta card-sub px-3 py-2 text-xs font-semibold"
+              style={{ borderColor: "var(--border-strong)" }}
+            >
+              Белый список (Unfit-Zapret)
+            </button>
+            <button
+              disabled={busyAction === "autostart"}
               onClick={handleToggleAutostart}
               className="btn-cta card-sub px-3 py-2 text-xs font-semibold"
               style={{
@@ -340,7 +356,9 @@ export const DashboardView: React.FC<Props> = ({
                   : undefined,
               }}
             >
-              {winSec?.elevated_autostart_enabled
+              {busyAction === "autostart"
+                ? "Настройка..."
+                : winSec?.elevated_autostart_enabled
                 ? "Автозапуск Admin: ON"
                 : "Автозапуск Admin: OFF"}
             </button>

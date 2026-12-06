@@ -5,6 +5,7 @@ import type {
   AutorunEntry,
   CloudLookupResult,
   EcoConfig,
+  ExclusionItem,
   FeedDescriptor,
   FeedUpdateReport,
   NetworkConnectionEntry,
@@ -126,6 +127,12 @@ export const api = {
   toggleElevatedAutostart: (enabled: boolean) =>
     invoke<boolean>("toggle_elevated_autostart", { enabled }),
   openWindowsSecurity: () => invoke<void>("open_windows_security"),
+
+  listExclusions: () => invoke<ExclusionItem[]>("list_exclusions"),
+  addExclusion: (value: string) =>
+    invoke<ExclusionItem[]>("add_exclusion", { value }),
+  removeExclusion: (value: string) =>
+    invoke<ExclusionItem[]>("remove_exclusion", { value }),
 
   runAsmBenchmark: () =>
     invoke<{

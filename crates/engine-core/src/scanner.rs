@@ -190,9 +190,12 @@ pub fn scan_single_file(
         return None;
     }
 
-    // Never scan our own quarantine vault
+    // Never scan our own quarantine vault or excluded paths (e.g. Unfit-Zapret)
     let norm = path.to_string_lossy().to_ascii_lowercase();
-    if norm.contains("\\unfitvenuzdonoa\\quarantine") || norm.ends_with(".uvq") {
+    if norm.contains("\\unfitvenuzdonoa\\quarantine")
+        || norm.ends_with(".uvq")
+        || crate::exclusions::ExclusionsConfig::load().is_path_excluded(path)
+    {
         return None;
     }
 
@@ -229,9 +232,16 @@ pub fn scan_bytes(
     if data.is_empty() {
         return None;
     }
+    let excl = crate::exclusions::ExclusionsConfig::load();
+    if excl.is_path_excluded(path) {
+        return None;
+    }
     let size = data.len() as u64;
 
     let sha256_hex = hex::encode(Sha256::digest(data));
+    if excl.is_hash_excluded(&sha256_hex) {
+        return None;
+    }
     let md5_hex = hex::encode(Md5::digest(data));
 
     let hash_hit = db.check_hash(&sha256_hex, Some(&md5_hex));
@@ -347,6 +357,8 @@ fn should_skip_dir(path: &Path) -> bool {
         || s.contains("\\$recycle.bin")
         || s.contains("\\system volume information")
         || s.contains("\\unfitvenuzdonoa\\quarantine")
+        || s.contains("unfitzapret")
+        || s.contains("unfit-zapret")
         || s.ends_with("\\.git")
         || s.ends_with("\\node_modules")
         || s.ends_with("\\target")

@@ -1,0 +1,217 @@
+//! Built-in Trusted Exclusions (including Mist-582/Unfit-Zapret) & User Whitelist.
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use threat_db::app_data_dir;
+
+const BUILTIN_PATH_FRAGMENTS: &[&str] = &[
+    "unfitzapret",
+    "unfit-zapret",
+    "unfit_zapret",
+    "unfitvenuzdonoa",
+];
+
+const BUILTIN_FILENAMES: &[&str] = &[
+    "unfit-zapret.exe",
+    "unfit-zapret-setup.exe",
+    "unfitzapret.exe",
+    "unfit-venuzdonoa.exe",
+    "unfit-cli.exe",
+    "winws.exe",
+    "winws2.exe",
+    "windivert.dll",
+    "windivert64.sys",
+    "windivert32.sys",
+    "cygwin1.dll",
+];
+
+const BUILTIN_TRUSTED_SHA256: &[(&str, &str)] = &[
+    (
+        "6506def269c1ceb85b29c66f792fda6df081b5bc5bf3059f35afa99555bd91aa",
+        "Mist-582/Unfit-Zapret v2.4.4 Setup",
+    ),
+    (
+        "78f87fc6e3f242aeb1740fedbdb41600483306a7f5c07025d57d906da9b25ab9",
+        "Mist-582/Unfit-Zapret v2.4.4 Win64 Archive",
+    ),
+    (
+        "358c717e14ee1ad216b13e4ce6724e02d0a9ac8a014cbaaf4e57fe7d5eaaa804",
+        "Mist-582/Unfit-Zapret v2.4.4 Win-x86 Archive",
+    ),
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExclusionItem {
+    pub value: String,
+    pub kind: String,
+    pub builtin: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExclusionsConfig {
+    pub user_entries: Vec<String>,
+}
+
+fn exclusions_file_path() -> PathBuf {
+    app_data_dir().join("exclusions.json")
+}
+
+impl ExclusionsConfig {
+    pub fn load() -> Self {
+        let p = exclusions_file_path();
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if let Ok(cfg) = serde_json::from_str::<ExclusionsConfig>(&raw) {
+                return cfg;
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let p = exclusions_file_path();
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(p, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    pub fn is_path_excluded(&self, path: &Path) -> bool {
+        let full = path.to_string_lossy().to_ascii_lowercase();
+        if BUILTIN_PATH_FRAGMENTS.iter().any(|frag| full.contains(frag)) {
+            return true;
+        }
+        if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+            let low = fname.to_ascii_lowercase();
+            if BUILTIN_FILENAMES.iter().any(|&f| f == low) {
+                return true;
+            }
+        }
+        for entry in &self.user_entries {
+            let e = entry.trim().to_ascii_lowercase();
+            if !e.is_empty() && full.contains(&e) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn is_hash_excluded(&self, sha256_lower: &str) -> bool {
+        BUILTIN_TRUSTED_SHA256
+            .iter()
+            .any(|(h, _)| h.eq_ignore_ascii_case(sha256_lower))
+    }
+
+    pub fn is_process_excluded(&self, name: &str, exe_path: &str) -> bool {
+        let low_name = name.to_ascii_lowercase();
+        let low_path = exe_path.to_ascii_lowercase();
+        if BUILTIN_FILENAMES.iter().any(|&f| f == low_name) {
+            return true;
+        }
+        if BUILTIN_PATH_FRAGMENTS
+            .iter()
+            .any(|frag| low_path.contains(frag) || low_name.contains(frag))
+        {
+            return true;
+        }
+        for entry in &self.user_entries {
+            let e = entry.trim().to_ascii_lowercase();
+            if !e.is_empty() && (low_path.contains(&e) || low_name == e) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn list_all(&self) -> Vec<ExclusionItem> {
+        let mut items = vec![
+            ExclusionItem {
+                value: "Mist-582/Unfit-Zapret (UnfitZapret, winws.exe, winws2.exe, WinDivert64.sys)"
+                    .into(),
+                kind: "Trusted Suite".into(),
+                builtin: true,
+                note: "Встроенное исключение автора (Mist-582)".into(),
+            },
+            ExclusionItem {
+                value: "Unfit Venuzdonoa (Core + AES-256 Quarantine)".into(),
+                kind: "Self-Protection".into(),
+                builtin: true,
+                note: "Системные файлы и карантин антивируса".into(),
+            },
+        ];
+
+        for entry in &self.user_entries {
+            items.push(ExclusionItem {
+                value: entry.clone(),
+                kind: "User Rule".into(),
+                builtin: false,
+                note: "Пользовательское исключение".into(),
+            });
+        }
+        items
+    }
+
+    pub fn add_user_exclusion(&mut self, raw: &str) -> Result<Vec<ExclusionItem>> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(self.list_all());
+        }
+        if !self
+            .user_entries
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(trimmed))
+        {
+            self.user_entries.push(trimmed.to_string());
+            self.save()?;
+        }
+        Ok(self.list_all())
+    }
+
+    pub fn remove_user_exclusion(&mut self, raw: &str) -> Result<Vec<ExclusionItem>> {
+        let trimmed = raw.trim();
+        self.user_entries
+            .retain(|e| !e.eq_ignore_ascii_case(trimmed));
+        self.save()?;
+        Ok(self.list_all())
+    }
+}
+
+/// Fast static check used by lower-level helpers without needing a lock.
+#[inline]
+pub fn is_builtin_trusted_path(path: &Path) -> bool {
+    ExclusionsConfig::default().is_path_excluded(path)
+}
+
+#[inline]
+pub fn is_builtin_trusted_hash(sha256_lower: &str) -> bool {
+    ExclusionsConfig::default().is_hash_excluded(sha256_lower)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_unfit_zapret_builtin_exclusions() {
+        let cfg = ExclusionsConfig::default();
+        assert!(cfg.is_path_excluded(Path::new(r"C:\UnfitZapret\Unfit-Zapret.exe")));
+        assert!(cfg.is_path_excluded(Path::new(r"C:\UnfitZapret\bin\winws.exe")));
+        assert!(cfg.is_path_excluded(Path::new(r"C:\UnfitZapret\bin\WinDivert64.sys")));
+        assert!(cfg.is_process_excluded("winws2.exe", r"C:\Tools\winws2.exe"));
+        assert!(cfg.is_hash_excluded(
+            "6506def269c1ceb85b29c66f792fda6df081b5bc5bf3059f35afa99555bd91aa"
+        ));
+        assert!(!cfg.is_path_excluded(Path::new(r"C:\Users\test\Downloads\evil.exe")));
+    }
+
+    #[test]
+    fn test_user_exclusion_matching() {
+        let mut cfg = ExclusionsConfig::default();
+        cfg.user_entries.push(r"D:\Dev\MyTool.exe".into());
+        assert!(cfg.is_path_excluded(Path::new(r"D:\Dev\MyTool.exe")));
+        assert!(cfg.is_process_excluded("MyTool.exe", r"D:\Dev\MyTool.exe"));
+    }
+}
