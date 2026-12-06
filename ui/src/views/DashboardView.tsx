@@ -15,6 +15,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Usb,
+  Wrench,
   X,
   Zap,
 } from "lucide-react";
@@ -38,6 +40,8 @@ interface Props {
   onToggleRealtime: (next: boolean) => void;
   onToggleRansomware: (next: boolean) => void;
   onToggleWebShield: (next: boolean) => void;
+  onToggleUsbAutoScan: (next: boolean) => void;
+  onToggleWindowsAutoRepair: (next: boolean) => void;
   onToggleEco: (next: boolean) => void;
   onQuarantineThreat: (finding: ThreatFinding) => void;
   onDismissThreat: (filePath: string) => void;
@@ -53,6 +57,8 @@ export const DashboardView: React.FC<Props> = ({
   onToggleRealtime,
   onToggleRansomware,
   onToggleWebShield,
+  onToggleUsbAutoScan,
+  onToggleWindowsAutoRepair,
   onToggleEco,
   onQuarantineThreat,
   onDismissThreat,
@@ -271,13 +277,27 @@ export const DashboardView: React.FC<Props> = ({
       </div>
 
       {/* Interactive Protection Matrix */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         <ToggleModuleCard
           icon={<ShieldCheck className="w-5 h-5" />}
           title="Real-Time Щит"
           desc="Проверка создаваемых файлов на лету в Downloads / Desktop / Temp"
           active={overview.realtime_active}
           onToggle={() => onToggleRealtime(!overview.realtime_active)}
+        />
+        <ToggleModuleCard
+          icon={<Usb className="w-5 h-5" />}
+          title="Автоскан USB и носителей"
+          desc="Автопроверка подключаемых флешек, карт памяти и восстановление скрытых файлов"
+          active={overview.usb_auto_scan}
+          onToggle={() => onToggleUsbAutoScan(!overview.usb_auto_scan)}
+        />
+        <ToggleModuleCard
+          icon={<Wrench className="w-5 h-5" />}
+          title="Автолечение Windows"
+          desc="Автоматически чинит реестр, Shell, hosts, IFEO и системные файлы без потери данных"
+          active={overview.windows_auto_repair}
+          onToggle={() => onToggleWindowsAutoRepair(!overview.windows_auto_repair)}
         />
         <ToggleModuleCard
           icon={<ShieldAlert className="w-5 h-5" />}

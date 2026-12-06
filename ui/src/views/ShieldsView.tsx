@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw, ShieldAlert, ShieldCheck, Usb } from "lucide-react";
+import { Eye, Loader2, RefreshCw, ShieldAlert, ShieldCheck, Usb } from "lucide-react";
 import { api } from "../api";
-import type { RansomwareStatus, RealtimeEvent, UsbDriveInfo } from "../types";
+import type {
+  RansomwareStatus,
+  RealtimeEvent,
+  UsbDriveInfo,
+  UsbGuardConfig,
+  UsbGuardStatus,
+} from "../types";
 
 interface Props {
   realtimeActive: boolean;
@@ -9,6 +15,7 @@ interface Props {
   onToggleRealtime: (enabled: boolean, autoQ: boolean) => void;
   onToggleRansomware: (enabled: boolean) => void;
   onScanUsb: (root: string) => void;
+  onStatusMessage: (msg: string) => void;
 }
 
 export const ShieldsView: React.FC<Props> = ({
@@ -17,11 +24,13 @@ export const ShieldsView: React.FC<Props> = ({
   onToggleRealtime,
   onToggleRansomware,
   onScanUsb,
+  onStatusMessage,
 }) => {
   const [watchedDirs, setWatchedDirs] = useState<string[]>([]);
   const [events, setEvents] = useState<RealtimeEvent[]>([]);
   const [ransom, setRansom] = useState<RansomwareStatus | null>(null);
   const [usbDrives, setUsbDrives] = useState<UsbDriveInfo[]>([]);
+  const [usbGuard, setUsbGuard] = useState<UsbGuardStatus | null>(null);
 
   const refresh = async () => {
     try {
@@ -30,8 +39,32 @@ export const ShieldsView: React.FC<Props> = ({
       setEvents(evs);
       setRansom(await api.getRansomwareStatus());
       setUsbDrives(await api.getUsbDrives());
+      setUsbGuard(await api.getUsbGuardStatus());
     } catch {
       // ignore initial errors
+    }
+  };
+
+  const updateUsbCfg = async (next: UsbGuardConfig) => {
+    try {
+      await api.setUsbGuardConfig(next);
+      await refresh();
+    } catch (e) {
+      onStatusMessage(String(e));
+    }
+  };
+
+  const handleUnhideUsb = async (root: string) => {
+    try {
+      const cnt = await api.unhideUsbDriveFiles(root);
+      onStatusMessage(
+        cnt > 0
+          ? `На носителе ${root} восстановлен показ скрытых файлов/папок: ${cnt}.`
+          : `На ${root} не найдено скрытых вирусом пользовательских файлов.`
+      );
+      await refresh();
+    } catch (e) {
+      onStatusMessage(String(e));
     }
   };
 
@@ -130,25 +163,94 @@ export const ShieldsView: React.FC<Props> = ({
       </div>
 
       {/* USB Shield */}
-      <div className="card-panel p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="font-semibold text-base flex items-center gap-2">
-            <Usb className="w-4 h-4" style={{ color: "var(--secondary)" }} />
-            USB и съемные носители
-          </h3>
-          <button onClick={refresh} className="card-sub px-3 py-1.5 text-xs flex items-center gap-1.5">
-            <RefreshCw className="w-3.5 h-3.5" />
-            Обновить
-          </button>
+      <div className="card-panel p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-base flex items-center gap-2">
+              <Usb className="w-4 h-4" style={{ color: "var(--secondary)" }} />
+              USB и съемные носители (Автосканер)
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: "var(--muted)" }}>
+              Автоматически проверяет подключаемые флешки, внешние диски и CD/DVD, изолирует червей и возвращает скрытые файлы.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {usbGuard && (
+              <button
+                onClick={() =>
+                  updateUsbCfg({
+                    enabled: !usbGuard.enabled,
+                    auto_quarantine: usbGuard.auto_quarantine,
+                    auto_unhide_on_worm: usbGuard.auto_unhide_on_worm,
+                  })
+                }
+                className="btn-cta px-3.5 py-1.5 rounded-lg text-xs font-bold"
+                style={{
+                  background: usbGuard.enabled ? "var(--success)" : "var(--surface-2)",
+                  color: usbGuard.enabled ? "#000" : "var(--text)",
+                }}
+              >
+                {usbGuard.enabled ? "Автосканирование USB: ВКЛ" : "Автосканирование USB: ВЫКЛ"}
+              </button>
+            )}
+            <button onClick={refresh} className="card-sub px-3 py-1.5 text-xs flex items-center gap-1.5">
+              <RefreshCw className="w-3.5 h-3.5" />
+              Обновить
+            </button>
+          </div>
         </div>
+
+        {usbGuard && (
+          <div className="flex flex-wrap gap-4 text-xs">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={usbGuard.auto_quarantine}
+                onChange={(e) =>
+                  updateUsbCfg({
+                    enabled: usbGuard.enabled,
+                    auto_quarantine: e.target.checked,
+                    auto_unhide_on_worm: usbGuard.auto_unhide_on_worm,
+                  })
+                }
+              />
+              Автокарантин угроз с носителей
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={usbGuard.auto_unhide_on_worm}
+                onChange={(e) =>
+                  updateUsbCfg({
+                    enabled: usbGuard.enabled,
+                    auto_quarantine: usbGuard.auto_quarantine,
+                    auto_unhide_on_worm: e.target.checked,
+                  })
+                }
+              />
+              Авто-восстановление скрытых вирусом файлов на флешке (без потерь)
+            </label>
+          </div>
+        )}
+
+        {usbGuard?.scanning_drive && (
+          <div
+            className="card-sub px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2"
+            style={{ borderColor: "var(--primary)", color: "var(--primary)" }}
+          >
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Выполняется автоматическое сканирование носителя {usbGuard.scanning_drive}...
+          </div>
+        )}
+
         {usbDrives.length === 0 ? (
           <p className="text-xs" style={{ color: "var(--muted)" }}>
-            Съемные USB-накопители не обнаружены.
+            Съемные USB-накопители сейчас не подключены. Как только вставите флешку — проверка начнется автоматически.
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {usbDrives.map((u) => (
-              <div key={u.root} className="card-sub p-3.5 flex items-center justify-between gap-2">
+              <div key={u.root} className="card-sub p-3.5 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-semibold text-sm">
                     {u.root} ({u.label})
@@ -159,15 +261,47 @@ export const ShieldsView: React.FC<Props> = ({
                       : `Подозрительных файлов в корне: ${u.suspicious_files.length}`}
                   </div>
                 </div>
-                <button
-                  onClick={() => onScanUsb(u.root)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold"
-                  style={{ background: "var(--primary)", color: "#fff" }}
-                >
-                  Проверить USB
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleUnhideUsb(u.root)}
+                    className="card-panel px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1"
+                    title="Снять атрибуты Скрытый/Системный с ваших папок и файлов после USB-вирусов"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Показать скрытые файлы
+                  </button>
+                  <button
+                    onClick={() => onScanUsb(u.root)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold"
+                    style={{ background: "var(--primary)", color: "#fff" }}
+                  >
+                    Проверить USB
+                  </button>
+                </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {usbGuard && usbGuard.history.length > 0 && (
+          <div className="space-y-1.5 pt-2">
+            <div className="text-xs font-semibold">История автосканирования USB:</div>
+            <div className="space-y-1 max-h-40 overflow-y-auto text-xs font-mono">
+              {usbGuard.history.map((rec, i) => (
+                <div key={i} className="card-sub px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {rec.root} ({rec.label}) · {rec.scanned_files} файлов · {rec.duration_ms} мс
+                  </span>
+                  <span
+                    className="font-semibold"
+                    style={{ color: rec.threats_found > 0 ? "var(--danger)" : "var(--success)" }}
+                  >
+                    {rec.status}
+                    {rec.unhidden_files > 0 ? ` · восстановлено файлов: ${rec.unhidden_files}` : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

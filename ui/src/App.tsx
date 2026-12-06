@@ -88,6 +88,9 @@ export default function App() {
     let unlistenDbAuto: (() => void) | undefined;
     let unlistenAppUpd: (() => void) | undefined;
     let unlistenTrayRt: (() => void) | undefined;
+    let unlistenUsbStart: (() => void) | undefined;
+    let unlistenUsbDone: (() => void) | undefined;
+    let unlistenWinRepair: (() => void) | undefined;
 
     api.onScanProgress((p) => setScanProgress(p)).then((u) => (unlistenProgress = u));
     api
@@ -117,6 +120,28 @@ export default function App() {
         );
       })
       .then((u) => (unlistenAppUpd = u));
+    api
+      .onUsbScanStarted((u) => {
+        showToast(`Подключен носитель ${u.root} (${u.label}) — запущено автосканирование...`);
+      })
+      .then((u) => (unlistenUsbStart = u));
+    api
+      .onUsbScanCompleted((r) => {
+        showToast(
+          r.threats_found > 0
+            ? `USB ${r.root}: найдено угроз ${r.threats_found}, изолировано ${r.auto_quarantined}, восстановлено скрытых файлов: ${r.unhidden_files}`
+            : `USB ${r.root} (${r.label}) проверен (${r.scanned_files} файлов) — угроз не обнаружено.`
+        );
+        refreshOverview();
+      })
+      .then((u) => (unlistenUsbDone = u));
+    api
+      .onWindowsRepaired((r) => {
+        showToast(
+          `Автолечение Windows: устранено сбоев ${r.issues_repaired} без потери личных файлов.`
+        );
+      })
+      .then((u) => (unlistenWinRepair = u));
     import("@tauri-apps/api/event")
       .then(({ listen }) =>
         listen<boolean>("tray-state-changed", () => refreshOverview())
@@ -130,6 +155,9 @@ export default function App() {
       unlistenDbAuto?.();
       unlistenAppUpd?.();
       unlistenTrayRt?.();
+      unlistenUsbStart?.();
+      unlistenUsbDone?.();
+      unlistenWinRepair?.();
     };
   }, []);
 
@@ -222,6 +250,40 @@ export default function App() {
     try {
       await api.setEcoConfig(eco);
       showToast("Настройки Eco-Core применены.");
+      refreshOverview();
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleToggleUsbAutoScan = async (enabled: boolean) => {
+    try {
+      const st = await api.getUsbGuardStatus();
+      await api.setUsbGuardConfig({
+        enabled,
+        auto_quarantine: st.auto_quarantine,
+        auto_unhide_on_worm: st.auto_unhide_on_worm,
+      });
+      showToast(
+        enabled
+          ? "Автосканирование подключаемых USB-носителей включено."
+          : "Автосканирование USB-носителей отключено."
+      );
+      refreshOverview();
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleToggleWindowsAutoRepair = async (enabled: boolean) => {
+    try {
+      const st = await api.getWindowsRepairStatus();
+      await api.setAutoRepairConfig({ ...st.config, enabled });
+      showToast(
+        enabled
+          ? "Автовосстановление Windows (без потери файлов) включено."
+          : "Автовосстановление Windows поставлено на паузу."
+      );
       refreshOverview();
     } catch (e) {
       showToast(String(e));
@@ -378,6 +440,8 @@ export default function App() {
                   }
                   onToggleRansomware={handleToggleRansomware}
                   onToggleWebShield={handleToggleWeb}
+                  onToggleUsbAutoScan={handleToggleUsbAutoScan}
+                  onToggleWindowsAutoRepair={handleToggleWindowsAutoRepair}
                   onToggleEco={(next) =>
                     handleSaveEco({ ...overview.eco, eco_mode: next })
                   }
@@ -405,6 +469,7 @@ export default function App() {
                   onToggleRealtime={handleToggleRealtime}
                   onToggleRansomware={handleToggleRansomware}
                   onScanUsb={(root) => handleStartScan("custom", [root], false)}
+                  onStatusMessage={showToast}
                 />
               )}
               {tab === "guard" && <GuardView onStatusMessage={showToast} />}

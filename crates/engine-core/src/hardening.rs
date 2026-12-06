@@ -177,8 +177,8 @@ pub fn list_removable_usb_drives() -> Vec<UsbDriveInfo> {
                     }
                 }
                 drives.push(UsbDriveInfo {
+                    label: crate::usb_guard::get_volume_label(&root),
                     root,
-                    label: "Removable USB".into(),
                     has_autorun_inf,
                     suspicious_files,
                 });

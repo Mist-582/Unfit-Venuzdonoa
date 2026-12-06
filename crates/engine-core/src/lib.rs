@@ -7,11 +7,13 @@ pub mod quarantine;
 pub mod ransomware;
 pub mod realtime;
 pub mod scanner;
+pub mod usb_guard;
+pub mod windows_repair;
 
 use boreal::Scanner as YaraScanner;
 use scanner::{compile_yara_scanner, EcoConfig, ScanMode, ScanProgress, ScanSummary, ThreatFinding};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use threat_db::ThreatDatabase;
 
@@ -26,6 +28,12 @@ pub struct AntivirusEngine {
     pub exclusions: Arc<RwLock<exclusions::ExclusionsConfig>>,
     pub realtime: Arc<Mutex<realtime::RealtimeShield>>,
     pub ransomware: Arc<Mutex<ransomware::RansomwareShield>>,
+    pub usb_guard: Arc<Mutex<usb_guard::UsbAutoGuard>>,
+    pub repair_config: Arc<RwLock<windows_repair::AutoRepairConfig>>,
+    pub repair_in_progress: Arc<AtomicBool>,
+    pub last_repair_report: Arc<RwLock<Option<windows_repair::WindowsHealthReport>>>,
+    pub total_repairs: Arc<AtomicUsize>,
+    pub last_deep_repair_utc: Arc<Mutex<Option<i64>>>,
     pub recent_threats: Arc<RwLock<Vec<ThreatFinding>>>,
     pub active_scan_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
@@ -48,9 +56,100 @@ impl AntivirusEngine {
             exclusions: Arc::new(RwLock::new(exclusions::ExclusionsConfig::load())),
             realtime: Arc::new(Mutex::new(realtime::RealtimeShield::new())),
             ransomware: Arc::new(Mutex::new(ransomware::RansomwareShield::new())),
+            usb_guard: Arc::new(Mutex::new(usb_guard::UsbAutoGuard::new())),
+            repair_config: Arc::new(RwLock::new(windows_repair::AutoRepairConfig::load())),
+            repair_in_progress: Arc::new(AtomicBool::new(false)),
+            last_repair_report: Arc::new(RwLock::new(None)),
+            total_repairs: Arc::new(AtomicUsize::new(0)),
+            last_deep_repair_utc: Arc::new(Mutex::new(None)),
             recent_threats: Arc::new(RwLock::new(Vec::new())),
             active_scan_cancel: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn windows_repair_status(&self) -> windows_repair::WindowsRepairStatus {
+        windows_repair::WindowsRepairStatus {
+            config: self
+                .repair_config
+                .read()
+                .map(|c| c.clone())
+                .unwrap_or_default(),
+            repair_in_progress: self.repair_in_progress.load(Ordering::Relaxed),
+            last_report: self
+                .last_repair_report
+                .read()
+                .ok()
+                .and_then(|r| r.clone()),
+            total_repairs_performed: self.total_repairs.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Execute a lossless Windows audit/repair pass with concurrency guard & deep-scan cooldown.
+    pub fn run_windows_repair_pass(
+        &self,
+        auto_fix: bool,
+        requested_deep_mode: windows_repair::DeepRepairMode,
+    ) -> windows_repair::WindowsHealthReport {
+        if self
+            .repair_in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            if let Ok(guard) = self.last_repair_report.read() {
+                if let Some(existing) = guard.as_ref() {
+                    return existing.clone();
+                }
+            }
+            return windows_repair::audit_and_repair_windows(
+                false,
+                windows_repair::DeepRepairMode::None,
+                false,
+            );
+        }
+
+        let cfg = self
+            .repair_config
+            .read()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+
+        let effective_deep_mode = match requested_deep_mode {
+            windows_repair::DeepRepairMode::CheckAndRepairIfCorrupt => {
+                let now = chrono::Utc::now().timestamp();
+                let mut allow = true;
+                if let Ok(mut last_guard) = self.last_deep_repair_utc.lock() {
+                    if let Some(prev) = *last_guard {
+                        if now - prev < 6 * 3600 {
+                            allow = false;
+                        }
+                    }
+                    if allow {
+                        *last_guard = Some(now);
+                    }
+                }
+                if allow {
+                    windows_repair::DeepRepairMode::CheckAndRepairIfCorrupt
+                } else {
+                    windows_repair::DeepRepairMode::None
+                }
+            }
+            other => other,
+        };
+
+        let report = windows_repair::audit_and_repair_windows(
+            auto_fix,
+            effective_deep_mode,
+            cfg.auto_restart_explorer,
+        );
+        if report.issues_repaired > 0 {
+            self.total_repairs
+                .fetch_add(report.issues_repaired, Ordering::Relaxed);
+        }
+        if let Ok(mut guard) = self.last_repair_report.write() {
+            *guard = Some(report.clone());
+        }
+        self.repair_in_progress.store(false, Ordering::SeqCst);
+        report
     }
 
     pub fn reload_yara(&self) -> usize {

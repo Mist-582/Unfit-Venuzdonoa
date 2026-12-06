@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppOverview,
+  AutoRepairConfig,
   AutoUpdateConfig,
   AutorunEntry,
   CloudLookupResult,
@@ -20,7 +21,12 @@ import type {
   ThreatFinding,
   UpdateCheckResult,
   UsbDriveInfo,
+  UsbGuardConfig,
+  UsbGuardStatus,
+  UsbScanRecord,
   WebShieldStatus,
+  WindowsHealthReport,
+  WindowsRepairStatus,
   WindowsSecurityStatus,
 } from "./types";
 
@@ -143,6 +149,21 @@ export const api = {
   removeExclusion: (value: string) =>
     invoke<ExclusionItem[]>("remove_exclusion", { value }),
 
+  getUsbGuardStatus: () => invoke<UsbGuardStatus>("get_usb_guard_status"),
+  setUsbGuardConfig: (config: UsbGuardConfig) =>
+    invoke<UsbGuardConfig>("set_usb_guard_config", { config }),
+  unhideUsbDriveFiles: (root: string) =>
+    invoke<number>("unhide_usb_drive_files", { root }),
+
+  getWindowsRepairStatus: () =>
+    invoke<WindowsRepairStatus>("get_windows_repair_status"),
+  setAutoRepairConfig: (config: AutoRepairConfig) =>
+    invoke<AutoRepairConfig>("set_auto_repair_config", { config }),
+  runWindowsHealthCheck: () =>
+    invoke<WindowsHealthReport>("run_windows_health_check"),
+  runWindowsAutoRepair: (deepOsRepair: boolean) =>
+    invoke<WindowsHealthReport>("run_windows_auto_repair", { deepOsRepair }),
+
   runAsmBenchmark: () =>
     invoke<{
       cpu_brand: string;
@@ -164,4 +185,12 @@ export const api = {
     listen<FeedUpdateReport>("db-auto-updated", (e) => cb(e.payload)),
   onAppUpdateAvailable: (cb: (u: UpdateCheckResult) => void): Promise<UnlistenFn> =>
     listen<UpdateCheckResult>("app-update-available", (e) => cb(e.payload)),
+  onUsbScanStarted: (
+    cb: (p: { root: string; label: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ root: string; label: string }>("usb-scan-started", (e) => cb(e.payload)),
+  onUsbScanCompleted: (cb: (r: UsbScanRecord) => void): Promise<UnlistenFn> =>
+    listen<UsbScanRecord>("usb-scan-completed", (e) => cb(e.payload)),
+  onWindowsRepaired: (cb: (r: WindowsHealthReport) => void): Promise<UnlistenFn> =>
+    listen<WindowsHealthReport>("windows-repaired", (e) => cb(e.payload)),
 };

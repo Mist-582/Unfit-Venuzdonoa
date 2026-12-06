@@ -1,3 +1,4 @@
+use engine_core::ai_engine::ThreatVerdict;
 use engine_core::exclusions::ExclusionItem;
 use engine_core::hardening::{
     self, AutorunEntry, CleanerReport, ShredReport, SystemHealth, UsbDriveInfo,
@@ -9,6 +10,10 @@ use engine_core::quarantine::{self, QuarantineEntry};
 use engine_core::ransomware::RansomwareStatus;
 use engine_core::realtime::RealtimeEvent;
 use engine_core::scanner::{EcoConfig, ScanMode, ScanProgress, ScanSummary, ThreatFinding};
+use engine_core::usb_guard::{self, UsbGuardConfig, UsbGuardStatus};
+use engine_core::windows_repair::{
+    AutoRepairConfig, DeepRepairMode, WindowsHealthReport, WindowsRepairStatus,
+};
 use engine_core::{AntivirusEngine, APP_VERSION};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -40,6 +45,8 @@ pub struct AppOverview {
     pub realtime_active: bool,
     pub auto_quarantine: bool,
     pub ransomware_active: bool,
+    pub usb_auto_scan: bool,
+    pub windows_auto_repair: bool,
     pub web_shield: WebShieldStatus,
     pub eco: EcoConfig,
     pub quarantine_count: usize,
@@ -84,6 +91,18 @@ fn get_overview(state: State<'_, AppState>) -> Result<AppOverview, String> {
         .lock()
         .map(|rw| rw.status().enabled)
         .unwrap_or(false);
+    let usb_auto_scan = state
+        .engine
+        .usb_guard
+        .lock()
+        .map(|u| u.config().enabled)
+        .unwrap_or(false);
+    let windows_auto_repair = state
+        .engine
+        .repair_config
+        .read()
+        .map(|r| r.enabled)
+        .unwrap_or(false);
     let web_shield = network_shield::web_shield_status();
     let quarantine_count = quarantine::list_quarantine().map(|v| v.len()).unwrap_or(0);
     let recent_threats = state
@@ -104,11 +123,88 @@ fn get_overview(state: State<'_, AppState>) -> Result<AppOverview, String> {
         realtime_active,
         auto_quarantine,
         ransomware_active,
+        usb_auto_scan,
+        windows_auto_repair,
         web_shield,
         eco,
         quarantine_count,
         recent_threats,
     })
+}
+
+fn spawn_threat_triggered_heal(app: AppHandle, engine: Arc<AntivirusEngine>) {
+    let cfg = engine
+        .repair_config
+        .read()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+    if !cfg.enabled {
+        return;
+    }
+    let deep_mode = if cfg.auto_fix_system_files {
+        DeepRepairMode::CheckAndRepairIfCorrupt
+    } else {
+        DeepRepairMode::None
+    };
+    let auto_fix = cfg.auto_fix_registry_and_shell;
+    tauri::async_runtime::spawn_blocking(move || {
+        let rep = engine.run_windows_repair_pass(auto_fix, deep_mode);
+        if rep.issues_repaired > 0 {
+            let _ = app.emit("windows-repaired", &rep);
+        }
+    });
+}
+
+fn start_realtime_shield_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
+    if let Ok(mut rt) = engine.realtime.lock() {
+        if !rt.is_running() {
+            let eng_ref = Arc::clone(engine);
+            let app_rt = app.clone();
+            rt.start(
+                Arc::clone(&engine.db),
+                Arc::clone(&engine.yara),
+                move |finding| {
+                    let is_mal = finding.verdict == ThreatVerdict::Malicious;
+                    eng_ref.record_threat(finding.clone());
+                    let _ = app_rt.emit("threat-detected", &finding);
+                    if is_mal {
+                        spawn_threat_triggered_heal(app_rt.clone(), Arc::clone(&eng_ref));
+                    }
+                },
+            );
+        }
+    }
+}
+
+fn start_usb_guard_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
+    if let Ok(mut ug) = engine.usb_guard.lock() {
+        let eng_start_app = app.clone();
+        let eng_done_app = app.clone();
+        let eng_threat_app = app.clone();
+        let eng_ref = Arc::clone(engine);
+        ug.start(
+            Arc::clone(&engine.db),
+            Arc::clone(&engine.yara),
+            Arc::clone(&engine.eco),
+            move |root, label| {
+                let _ = eng_start_app.emit(
+                    "usb-scan-started",
+                    serde_json::json!({ "root": root, "label": label }),
+                );
+            },
+            move |record| {
+                let _ = eng_done_app.emit("usb-scan-completed", &record);
+            },
+            move |finding| {
+                let is_mal = finding.verdict == ThreatVerdict::Malicious;
+                eng_ref.record_threat(finding.clone());
+                let _ = eng_threat_app.emit("threat-detected", &finding);
+                if is_mal {
+                    spawn_threat_triggered_heal(eng_threat_app.clone(), Arc::clone(&eng_ref));
+                }
+            },
+        );
+    }
 }
 
 #[tauri::command]
@@ -123,14 +219,19 @@ async fn start_scan(
     let target_paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let app_handle = app.clone();
 
-    tokio::task::spawn_blocking(move || {
+    let summary = tokio::task::spawn_blocking(move || {
         engine.run_scan(mode, target_paths, auto_quarantine, |progress: ScanProgress| {
             let _ = app_handle.emit("scan-progress", &progress);
         })
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+
+    if summary.threats.iter().any(|t| t.verdict == ThreatVerdict::Malicious) {
+        spawn_threat_triggered_heal(app, Arc::clone(&state.engine));
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -188,27 +289,26 @@ fn set_realtime_shield(
 ) -> Result<bool, String> {
     if enabled {
         }
-    let mut rt = state
+    {
+        let mut rt = state
+            .engine
+            .realtime
+            .lock()
+            .map_err(|_| "Realtime lock poisoned".to_string())?;
+        rt.set_auto_quarantine(auto_quarantine);
+        if !enabled {
+            rt.stop();
+            return Ok(rt.is_running());
+        }
+    }
+    start_realtime_shield_with(&app, &state.engine);
+    let running = state
         .engine
         .realtime
         .lock()
-        .map_err(|_| "Realtime lock poisoned".to_string())?;
-    rt.set_auto_quarantine(auto_quarantine);
-    if enabled {
-        let engine_ref = Arc::clone(&state.engine);
-        let app_ref = app.clone();
-        rt.start(
-            Arc::clone(&state.engine.db),
-            Arc::clone(&state.engine.yara),
-            move |finding| {
-                engine_ref.record_threat(finding.clone());
-                let _ = app_ref.emit("threat-detected", &finding);
-            },
-        );
-    } else {
-        rt.stop();
-    }
-    Ok(rt.is_running())
+        .map(|rt| rt.is_running())
+        .unwrap_or(false);
+    Ok(running)
 }
 
 #[tauri::command]
@@ -568,6 +668,82 @@ async fn download_and_install_update(
 }
 
 #[tauri::command]
+fn get_usb_guard_status(state: State<'_, AppState>) -> Result<UsbGuardStatus, String> {
+    let ug = state
+        .engine
+        .usb_guard
+        .lock()
+        .map_err(|_| "USB guard lock poisoned".to_string())?;
+    Ok(ug.status())
+}
+
+#[tauri::command]
+fn set_usb_guard_config(
+    state: State<'_, AppState>,
+    config: UsbGuardConfig,
+) -> Result<UsbGuardConfig, String> {
+    let ug = state
+        .engine
+        .usb_guard
+        .lock()
+        .map_err(|_| "USB guard lock poisoned".to_string())?;
+    ug.set_config(config).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn unhide_usb_drive_files(root: String) -> Result<usize, String> {
+    usb_guard::unhide_usb_worm_files(&root).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_windows_repair_status(state: State<'_, AppState>) -> WindowsRepairStatus {
+    state.engine.windows_repair_status()
+}
+
+#[tauri::command]
+fn set_auto_repair_config(
+    state: State<'_, AppState>,
+    config: AutoRepairConfig,
+) -> Result<AutoRepairConfig, String> {
+    config.save().map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.engine.repair_config.write() {
+        *guard = config.clone();
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+async fn run_windows_health_check(
+    state: State<'_, AppState>,
+) -> Result<WindowsHealthReport, String> {
+    let engine = Arc::clone(&state.engine);
+    tokio::task::spawn_blocking(move || engine.run_windows_repair_pass(false, DeepRepairMode::None))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_windows_auto_repair(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    deep_os_repair: bool,
+) -> Result<WindowsHealthReport, String> {
+    let engine = Arc::clone(&state.engine);
+    let deep = if deep_os_repair {
+        DeepRepairMode::FullRestore
+    } else {
+        DeepRepairMode::None
+    };
+    let rep = tokio::task::spawn_blocking(move || engine.run_windows_repair_pass(true, deep))
+        .await
+        .map_err(|e| e.to_string())?;
+    if rep.issues_repaired > 0 {
+        let _ = app.emit("windows-repaired", &rep);
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
 fn run_asm_benchmark() -> serde_json::Value {
     let caps = engine_asm::detect_cpu_capabilities();
     let buf: Vec<u8> = (0..(16 * 1024 * 1024usize))
@@ -603,6 +779,7 @@ pub fn run() {
 
     let bg_engine = Arc::clone(&engine);
     let bg_rt_engine = Arc::clone(&engine);
+    let bg_heal_engine = Arc::clone(&engine);
     let bg_cfg_db = Arc::clone(&update_cfg);
     let bg_cfg_app = Arc::clone(&update_cfg);
 
@@ -615,21 +792,35 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            // Auto-start Real-Time File Shield in background so protection runs even when closed to tray
-            if let Ok(mut rt) = bg_rt_engine.realtime.lock() {
-                if !rt.is_running() {
-                    let eng_ref = Arc::clone(&bg_rt_engine);
-                    let app_rt = app.handle().clone();
-                    rt.start(
-                        Arc::clone(&bg_rt_engine.db),
-                        Arc::clone(&bg_rt_engine.yara),
-                        move |finding| {
-                            eng_ref.record_threat(finding.clone());
-                            let _ = app_rt.emit("threat-detected", &finding);
-                        },
-                    );
+            // Auto-start Real-Time File Shield & USB Auto-Scanner in background so protection runs even when closed to tray
+            start_realtime_shield_with(app.handle(), &bg_rt_engine);
+            start_usb_guard_with(app.handle(), &bg_rt_engine);
+
+            // Background Lossless Windows Self-Healing Watchdog
+            let app_heal = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                loop {
+                    let cfg = bg_heal_engine
+                        .repair_config
+                        .read()
+                        .map(|c| c.clone())
+                        .unwrap_or_default();
+                    if cfg.enabled && cfg.auto_fix_registry_and_shell {
+                        let eng = Arc::clone(&bg_heal_engine);
+                        if let Ok(rep) = tokio::task::spawn_blocking(move || {
+                            eng.run_windows_repair_pass(true, DeepRepairMode::None)
+                        })
+                        .await
+                        {
+                            if rep.issues_repaired > 0 {
+                                let _ = app_heal.emit("windows-repaired", &rep);
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
                 }
-            }
+            });
 
             // If launched at Windows logon via `--tray` / `--minimized`, start quietly in tray
             if std::env::args().any(|a| a == "--tray" || a == "--minimized") {
@@ -725,23 +916,26 @@ pub fn run() {
                         }
                         "toggle_rt" => {
                             let state = app.state::<AppState>();
-                            if let Ok(mut rt) = state.engine.realtime.lock() {
-                                if rt.is_running() {
+                            let was_running = state
+                                .engine
+                                .realtime
+                                .lock()
+                                .map(|rt| rt.is_running())
+                                .unwrap_or(false);
+                            if was_running {
+                                if let Ok(mut rt) = state.engine.realtime.lock() {
                                     rt.stop();
-                                } else {
-                                    let eng_ref = Arc::clone(&state.engine);
-                                    let app_rt = app.clone();
-                                    rt.start(
-                                        Arc::clone(&state.engine.db),
-                                        Arc::clone(&state.engine.yara),
-                                        move |finding| {
-                                            eng_ref.record_threat(finding.clone());
-                                            let _ = app_rt.emit("threat-detected", &finding);
-                                        },
-                                    );
                                 }
-                                let _ = app.emit("tray-state-changed", rt.is_running());
+                            } else {
+                                start_realtime_shield_with(app, &state.engine);
                             }
+                            let now_running = state
+                                .engine
+                                .realtime
+                                .lock()
+                                .map(|rt| rt.is_running())
+                                .unwrap_or(false);
+                            let _ = app.emit("tray-state-changed", now_running);
                         }
                         "quit" => {
                             let state = app.state::<AppState>();
@@ -750,6 +944,9 @@ pub fn run() {
                             }
                             if let Ok(mut rw) = state.engine.ransomware.lock() {
                                 rw.disable();
+                            }
+                            if let Ok(mut ug) = state.engine.usb_guard.lock() {
+                                ug.stop();
                             }
                             app.exit(0);
                         }
@@ -824,6 +1021,13 @@ pub fn run() {
             list_exclusions,
             add_exclusion,
             remove_exclusion,
+            get_usb_guard_status,
+            set_usb_guard_config,
+            unhide_usb_drive_files,
+            get_windows_repair_status,
+            set_auto_repair_config,
+            run_windows_health_check,
+            run_windows_auto_repair,
             run_asm_benchmark,
         ])
         .run(tauri::generate_context!())

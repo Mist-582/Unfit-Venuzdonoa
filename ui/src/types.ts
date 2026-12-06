@@ -93,6 +93,8 @@ export interface AppOverview {
   realtime_active: boolean;
   auto_quarantine: boolean;
   ransomware_active: boolean;
+  usb_auto_scan: boolean;
+  windows_auto_repair: boolean;
   web_shield: WebShieldStatus;
   eco: EcoConfig;
   quarantine_count: number;
@@ -245,4 +247,66 @@ export interface UpdateCheckResult {
   download_url: string;
   is_direct_exe: boolean;
   source: string;
+}
+
+export interface UsbGuardConfig {
+  enabled: boolean;
+  auto_quarantine: boolean;
+  auto_unhide_on_worm: boolean;
+}
+
+export interface UsbScanRecord {
+  timestamp: string;
+  root: string;
+  label: string;
+  scanned_files: number;
+  threats_found: number;
+  auto_quarantined: number;
+  unhidden_files: number;
+  duration_ms: number;
+  status: string;
+}
+
+export interface UsbGuardStatus {
+  enabled: boolean;
+  auto_quarantine: boolean;
+  auto_unhide_on_worm: boolean;
+  scanning_drive?: string | null;
+  history: UsbScanRecord[];
+}
+
+export interface AutoRepairConfig {
+  enabled: boolean;
+  auto_fix_registry_and_shell: boolean;
+  auto_fix_system_files: boolean;
+  auto_restart_explorer: boolean;
+}
+
+export interface RepairIssue {
+  id: string;
+  category: string;
+  severity: string;
+  title: string;
+  details: string;
+  fixed: boolean;
+  fix_action: string;
+}
+
+export interface WindowsHealthReport {
+  checked_at: string;
+  healthy: boolean;
+  issues_found: number;
+  issues_repaired: number;
+  user_files_preserved: boolean;
+  deep_integrity_checked: boolean;
+  dism_status?: string | null;
+  sfc_status?: string | null;
+  items: RepairIssue[];
+}
+
+export interface WindowsRepairStatus {
+  config: AutoRepairConfig;
+  repair_in_progress: boolean;
+  last_report?: WindowsHealthReport | null;
+  total_repairs_performed: number;
 }

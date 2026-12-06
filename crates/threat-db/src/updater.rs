@@ -158,8 +158,21 @@ pub async fn check_app_update(
                 .find(|a| {
                     a.get("name")
                         .and_then(|n| n.as_str())
-                        .map(|n| n.to_ascii_lowercase().ends_with(".exe"))
+                        .map(|n| {
+                            let low = n.to_ascii_lowercase();
+                            low.ends_with(".exe")
+                                && low.contains("venuzdonoa")
+                                && !low.contains("cli")
+                        })
                         .unwrap_or(false)
+                })
+                .or_else(|| {
+                    arr.iter().find(|a| {
+                        a.get("name")
+                            .and_then(|n| n.as_str())
+                            .map(|n| n.to_ascii_lowercase().ends_with(".exe"))
+                            .unwrap_or(false)
+                    })
                 })
                 .or_else(|| arr.first())
         })
