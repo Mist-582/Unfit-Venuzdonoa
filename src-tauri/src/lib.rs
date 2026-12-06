@@ -177,6 +177,21 @@ fn start_realtime_shield_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
     }
 }
 
+fn start_ransomware_shield_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
+    let cfg = engine_core::ransomware::RansomwareConfig::load();
+    if !cfg.enabled {
+        return;
+    }
+    if let Ok(mut rw) = engine.ransomware.lock() {
+        if !rw.status().enabled {
+            let app_rw = app.clone();
+            let _ = rw.enable(move |alert| {
+                let _ = app_rw.emit("ransomware-alert", &alert);
+            });
+        }
+    }
+}
+
 fn start_usb_guard_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
     if let Ok(mut ug) = engine.usb_guard.lock() {
         let eng_start_app = app.clone();
@@ -292,8 +307,6 @@ fn set_realtime_shield(
     enabled: bool,
     auto_quarantine: bool,
 ) -> Result<bool, String> {
-    if enabled {
-        }
     {
         let mut rt = state
             .engine
@@ -332,8 +345,6 @@ fn set_ransomware_shield(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<RansomwareStatus, String> {
-    if enabled {
-        }
     let mut rw = state
         .engine
         .ransomware
@@ -345,8 +356,10 @@ fn set_ransomware_shield(
             let _ = app_ref.emit("ransomware-alert", &alert);
         })
         .map_err(|e| e.to_string())?;
+        let _ = engine_core::ransomware::RansomwareConfig { enabled: true }.save();
     } else {
         rw.disable();
+        let _ = engine_core::ransomware::RansomwareConfig { enabled: false }.save();
     }
     Ok(rw.status())
 }
@@ -388,8 +401,6 @@ fn block_ip(ip: String) -> Result<String, String> {
 
 #[tauri::command]
 fn toggle_web_shield(state: State<'_, AppState>, enabled: bool) -> Result<WebShieldStatus, String> {
-    if enabled {
-        }
     let db = state
         .engine
         .db
@@ -840,8 +851,9 @@ pub fn run() {
                 let _ = app.emit("tamper-alert", &sd);
             }
 
-            // Auto-start Real-Time File Shield & USB Auto-Scanner in background so protection runs even when closed to tray
+            // Auto-start Real-Time File Shield, Ransomware Canary & USB Auto-Scanner in background so protection runs even when closed to tray
             start_realtime_shield_with(app.handle(), &bg_rt_engine);
+            start_ransomware_shield_with(app.handle(), &bg_rt_engine);
             start_usb_guard_with(app.handle(), &bg_rt_engine);
 
             // Background Lossless Windows Self-Healing Watchdog

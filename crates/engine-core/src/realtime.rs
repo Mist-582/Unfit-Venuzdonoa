@@ -127,6 +127,7 @@ impl RealtimeShield {
                             }
                             let norm = path.to_string_lossy().to_ascii_lowercase();
                             if norm.contains("\\unfitvenuzdonoa\\")
+                                || norm.contains("venuzdonoa_canary_")
                                 || norm.ends_with(".tmp")
                                 || crate::exclusions::ExclusionsConfig::load().is_path_excluded(&path)
                             {

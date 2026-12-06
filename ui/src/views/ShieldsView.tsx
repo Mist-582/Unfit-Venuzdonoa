@@ -12,6 +12,7 @@ import type {
 
 interface Props {
   realtimeActive: boolean;
+  ransomwareActive: boolean;
   autoQuarantine: boolean;
   onToggleRealtime: (enabled: boolean, autoQ: boolean) => void;
   onToggleRansomware: (enabled: boolean) => void;
@@ -21,6 +22,7 @@ interface Props {
 
 export const ShieldsView: React.FC<Props> = ({
   realtimeActive,
+  ransomwareActive,
   autoQuarantine,
   onToggleRealtime,
   onToggleRansomware,
@@ -93,7 +95,9 @@ export const ShieldsView: React.FC<Props> = ({
       unlistenProg?.();
       unlistenDone?.();
     };
-  }, [realtimeActive]);
+  }, [realtimeActive, ransomwareActive]);
+
+  const rwActive = ransom?.enabled ?? ransomwareActive;
 
   return (
     <div className="space-y-5">
@@ -145,14 +149,14 @@ export const ShieldsView: React.FC<Props> = ({
               Ransomware Canary Shield
             </h2>
             <button
-              onClick={() => onToggleRansomware(!(ransom?.enabled ?? false))}
+              onClick={() => onToggleRansomware(!rwActive)}
               className="px-3.5 py-1.5 rounded-lg text-xs font-bold"
               style={{
-                background: ransom?.enabled ? "var(--primary)" : "var(--surface-2)",
-                color: ransom?.enabled ? "#fff" : "var(--text)",
+                background: rwActive ? "var(--primary)" : "var(--surface-2)",
+                color: rwActive ? "#fff" : "var(--text)",
               }}
             >
-              {ransom?.enabled ? "Активен (Снять)" : "Развернуть приманки"}
+              {rwActive ? "Активен (Снять)" : "Развернуть приманки"}
             </button>
           </div>
           <p className="text-xs" style={{ color: "var(--muted)" }}>

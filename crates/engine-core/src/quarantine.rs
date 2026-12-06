@@ -32,10 +32,6 @@ pub fn quarantine_dir() -> PathBuf {
     app_data_dir().join("quarantine")
 }
 
-fn index_path() -> PathBuf {
-    quarantine_dir().join("index.json")
-}
-
 fn machine_vault_salt() -> String {
     let mut parts = String::new();
     #[cfg(windows)]
@@ -71,7 +67,11 @@ fn derive_vault_key() -> [u8; 32] {
 }
 
 pub fn list_quarantine() -> Result<Vec<QuarantineEntry>> {
-    let idx = index_path();
+    list_quarantine_in(&quarantine_dir())
+}
+
+fn list_quarantine_in(dir: &Path) -> Result<Vec<QuarantineEntry>> {
+    let idx = dir.join("index.json");
     if !idx.exists() {
         return Ok(Vec::new());
     }
@@ -81,14 +81,26 @@ pub fn list_quarantine() -> Result<Vec<QuarantineEntry>> {
 }
 
 fn save_index(entries: &[QuarantineEntry]) -> Result<()> {
-    let dir = quarantine_dir();
-    fs::create_dir_all(&dir)?;
-    fs::write(index_path(), serde_json::to_string_pretty(entries)?)?;
+    save_index_in(&quarantine_dir(), entries)
+}
+
+fn save_index_in(dir: &Path, entries: &[QuarantineEntry]) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join("index.json"), serde_json::to_string_pretty(entries)?)?;
     Ok(())
 }
 
 /// Encrypt a file into AES-256-GCM `.uvq` vault and remove the original.
 pub fn quarantine_file(
+    path: &Path,
+    threat_name: &str,
+    ai_score: f32,
+) -> Result<QuarantineEntry> {
+    quarantine_file_in(&quarantine_dir(), path, threat_name, ai_score)
+}
+
+fn quarantine_file_in(
+    dir: &Path,
     path: &Path,
     threat_name: &str,
     ai_score: f32,
@@ -109,8 +121,7 @@ pub fn quarantine_file(
         .encrypt(nonce, bytes.as_ref())
         .map_err(|e| anyhow!("AES-256-GCM encryption failed: {e}"))?;
 
-    let dir = quarantine_dir();
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(dir)?;
     let vault_file = format!("{id}.uvq");
     let vault_path = dir.join(&vault_file);
 
@@ -139,22 +150,26 @@ pub fn quarantine_file(
         vault_file,
     };
 
-    let mut entries = list_quarantine().unwrap_or_default();
+    let mut entries = list_quarantine_in(dir).unwrap_or_default();
     entries.insert(0, entry.clone());
-    save_index(&entries)?;
+    save_index_in(dir, &entries)?;
     Ok(entry)
 }
 
 /// Decrypt a `.uvq` file back to its original path (or custom path if parent missing).
 pub fn restore_entry(id: &str) -> Result<String> {
-    let mut entries = list_quarantine()?;
+    restore_entry_in(&quarantine_dir(), id)
+}
+
+fn restore_entry_in(dir: &Path, id: &str) -> Result<String> {
+    let mut entries = list_quarantine_in(dir)?;
     let pos = entries
         .iter()
         .position(|e| e.id == id)
         .ok_or_else(|| anyhow!("Quarantine entry {id} not found"))?;
     let entry = entries.remove(pos);
 
-    let vault_path = quarantine_dir().join(&entry.vault_file);
+    let vault_path = dir.join(&entry.vault_file);
     let blob = fs::read(&vault_path)?;
     if blob.len() < 16 || &blob[0..4] != b"UVQ1" {
         return Err(anyhow!("Corrupted .uvq container header"));
@@ -173,7 +188,7 @@ pub fn restore_entry(id: &str) -> Result<String> {
     }
     fs::write(&orig, plaintext)?;
     let _ = fs::remove_file(&vault_path);
-    save_index(&entries)?;
+    save_index_in(dir, &entries)?;
     Ok(entry.original_path)
 }
 
@@ -227,16 +242,18 @@ mod tests {
 
     #[test]
     fn test_quarantine_roundtrip() {
+        let vault_dir = std::env::temp_dir().join(format!("uv_qvault_{}", Uuid::new_v4()));
         let tmp = std::env::temp_dir().join(format!("uv_qtest_{}.txt", Uuid::new_v4()));
-        let content = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-TEST";
+        let content = b"UNFIT-VENUZDONOA-QUARANTINE-ROUNDTRIP-TEST-PAYLOAD-12345";
         fs::write(&tmp, content).unwrap();
 
-        let entry = quarantine_file(&tmp, "EICAR.Test", 99.0).unwrap();
+        let entry = quarantine_file_in(&vault_dir, &tmp, "EICAR.Test", 99.0).unwrap();
         assert!(!tmp.exists());
 
-        let restored = restore_entry(&entry.id).unwrap();
+        let restored = restore_entry_in(&vault_dir, &entry.id).unwrap();
         assert_eq!(PathBuf::from(&restored), tmp);
         assert_eq!(fs::read(&tmp).unwrap(), content);
         let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_dir_all(&vault_dir);
     }
 }

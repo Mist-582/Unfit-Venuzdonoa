@@ -63,6 +63,7 @@ export default function App() {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [lastSummary, setLastSummary] = useState<ScanSummary | null>(null);
   const [usbProgress, setUsbProgress] = useState<UsbScanProgress | null>(null);
+  const [ransomBusy, setRansomBusy] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -292,11 +293,24 @@ export default function App() {
   };
 
   const handleToggleRansomware = async (enabled: boolean) => {
+    if (ransomBusy) return;
+    setRansomBusy(true);
     try {
-      await api.setRansomwareShield(enabled);
-      refreshOverview();
+      const st = await api.setRansomwareShield(enabled);
+      setOverview((prev) =>
+        prev ? { ...prev, ransomware_active: st.enabled } : prev
+      );
+      showToast(
+        st.enabled
+          ? `Ransomware Canary включен (приманок: ${st.canary_paths.length}).`
+          : "Ransomware Canary отключен."
+      );
+      await refreshOverview();
     } catch (e) {
-      showToast(String(e));
+      showToast(`Ошибка Ransomware Canary: ${String(e)}`);
+      await refreshOverview();
+    } finally {
+      setRansomBusy(false);
     }
   };
 
@@ -559,6 +573,7 @@ export default function App() {
               {tab === "realtime" && (
                 <ShieldsView
                   realtimeActive={overview.realtime_active}
+                  ransomwareActive={overview.ransomware_active}
                   autoQuarantine={overview.auto_quarantine}
                   onToggleRealtime={handleToggleRealtime}
                   onToggleRansomware={handleToggleRansomware}
