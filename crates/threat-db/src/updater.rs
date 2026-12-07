@@ -163,6 +163,7 @@ pub async fn check_app_update(
                             low.ends_with(".exe")
                                 && low.contains("venuzdonoa")
                                 && !low.contains("cli")
+                                && !low.contains("setup")
                         })
                         .unwrap_or(false)
                 })
@@ -225,6 +226,11 @@ pub async fn download_and_apply_windows_update(download_url: &str) -> Result<Str
         let current_exe = std::env::current_exe()?;
         let bat_path = std::env::temp_dir().join("unfit_venuzdonoa_apply_update.bat");
         let pid = std::process::id();
+        let tray_arg = if std::env::args().any(|a| a == "--tray" || a == "--minimized") {
+            " --tray"
+        } else {
+            ""
+        };
         let bat_body = format!(
             "@echo off\r\n\
             :waitloop\r\n\
@@ -234,7 +240,7 @@ pub async fn download_and_apply_windows_update(download_url: &str) -> Result<Str
                 goto waitloop\r\n\
             )\r\n\
             move /Y \"{}\" \"{}\" >nul\r\n\
-            start \"\" \"{}\"\r\n\
+            start \"\" \"{}\"{tray_arg}\r\n\
             del \"%~f0\"\r\n",
             temp_exe.display(),
             current_exe.display(),
