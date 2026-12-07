@@ -148,12 +148,16 @@ pub fn sanitize_hijacked_hosts_content(content: &str) -> (String, Vec<String>) {
 
     for raw_line in content.lines() {
         let trimmed = raw_line.trim();
-        if trimmed == "# BEGIN UNFIT-VENUZDONOA WEB SHIELD" {
+        if trimmed == "# BEGIN UNFIT-VENUZDONOA WEB SHIELD"
+            || trimmed == "# BEGIN UNFIT VENUZDONOA SHIELD"
+        {
             in_web_shield_block = true;
             kept_lines.push(raw_line.to_string());
             continue;
         }
-        if trimmed == "# END UNFIT-VENUZDONOA WEB SHIELD" {
+        if trimmed == "# END UNFIT-VENUZDONOA WEB SHIELD"
+            || trimmed == "# END UNFIT VENUZDONOA SHIELD"
+        {
             in_web_shield_block = false;
             kept_lines.push(raw_line.to_string());
             continue;

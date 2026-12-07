@@ -5,11 +5,12 @@ members = [
     "crates/threat-db",
     "crates/engine-core",
     "crates/unfit-cli",
+    "crates/unfit-setup",
     "src-tauri",
 ]
 
 [workspace.package]
-version = "1.4.2"
+version = "1.4.3"
 edition = "2024"
 authors = ["Mist-582 <https://github.com/Mist-582>"]
 license = "MIT"

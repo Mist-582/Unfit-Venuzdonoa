@@ -106,7 +106,8 @@ fn is_known_installer_or_archive_overlay(
     }
 
     let tail_start = data.len().saturating_sub(16_384);
-    contains_bytes(&data[tail_start..], b"MEI\x0c\x0b\x0a\x0b\x0e")
+    let tail = &data[tail_start..];
+    tail.ends_with(b"UVNSFX01") || contains_bytes(tail, b"MEI\x0c\x0b\x0a\x0b\x0e")
 }
 const PACKER_SECTION_NAMES: &[&str] = &[
     "upx", ".upx", "aspack", "themida", "vmprotect", ".vmp", "mpress", ".enigma", "petite",

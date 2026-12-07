@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use sysinfo::{ProcessesToUpdate, System};
 use threat_db::ThreatDatabase;
@@ -172,41 +172,96 @@ pub fn block_ip_in_firewall(ip: &str) -> Result<String> {
     }
 }
 
+fn read_hosts_lossy(path: &Path) -> Result<String> {
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    let bytes =
+        fs::read(path).map_err(|e| anyhow!("Cannot read hosts file {}: {e}", path.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(windows)]
+fn clear_hosts_readonly(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    if !path.exists() {
+        return;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(
+            wide.as_ptr(),
+            windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_hosts_readonly(_path: &Path) {}
+
+#[cfg(windows)]
+fn flush_windows_dns() {
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("ipconfig")
+        .arg("/flushdns")
+        .creation_flags(0x0800_0000)
+        .output();
+}
+
+#[cfg(not(windows))]
+fn flush_windows_dns() {}
+
 pub fn web_shield_status() -> WebShieldStatus {
-    let path = hosts_file_path();
-    let content = fs::read_to_string(&path).unwrap_or_default();
+    web_shield_status_at(&hosts_file_path())
+}
+
+pub fn web_shield_status_at(path: &Path) -> WebShieldStatus {
+    let content = read_hosts_lossy(path).unwrap_or_default();
     if let (Some(start), Some(end)) = (
         content.find(HOSTS_MARKER_START),
         content.find(HOSTS_MARKER_END),
     ) {
-        let section = &content[start..end];
-        let count = section
-            .lines()
-            .filter(|l| l.trim_start().starts_with("0.0.0.0 "))
-            .count();
-        WebShieldStatus {
-            enabled: true,
-            blocked_domains_count: count,
-            hosts_path: path.to_string_lossy().to_string(),
+        if end >= start {
+            let section = &content[start..end];
+            let count = section
+                .lines()
+                .filter(|l| l.trim_start().starts_with("0.0.0.0 "))
+                .count();
+            return WebShieldStatus {
+                enabled: true,
+                blocked_domains_count: count,
+                hosts_path: path.to_string_lossy().to_string(),
+            };
         }
-    } else {
-        WebShieldStatus {
-            enabled: false,
-            blocked_domains_count: 0,
-            hosts_path: path.to_string_lossy().to_string(),
-        }
+    }
+    WebShieldStatus {
+        enabled: false,
+        blocked_domains_count: 0,
+        hosts_path: path.to_string_lossy().to_string(),
     }
 }
 
 pub fn set_web_shield(enabled: bool, db: &ThreatDatabase) -> Result<WebShieldStatus> {
-    let path = hosts_file_path();
-    let current = fs::read_to_string(&path)
-        .map_err(|e| anyhow!("Cannot read hosts file {}: {e}", path.display()))?;
+    let status = set_web_shield_at(&hosts_file_path(), enabled, db)?;
+    flush_windows_dns();
+    Ok(status)
+}
+
+pub fn set_web_shield_at(
+    path: &Path,
+    enabled: bool,
+    db: &ThreatDatabase,
+) -> Result<WebShieldStatus> {
+    let current = read_hosts_lossy(path)?;
+
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
 
     // Backup original once
     let backup = path.with_extension("venuzdonoa.bak");
-    if !backup.exists() {
-        let _ = fs::write(&backup, &current);
+    if !backup.exists() && path.exists() {
+        let _ = fs::write(&backup, current.as_bytes());
     }
 
     let cleaned = strip_shield_section(&current);
@@ -226,14 +281,15 @@ pub fn set_web_shield(enabled: bool, db: &ThreatDatabase) -> Result<WebShieldSta
         cleaned
     };
 
-    fs::write(&path, next_content).map_err(|e| {
+    clear_hosts_readonly(path);
+    fs::write(path, next_content).map_err(|e| {
         anyhow!(
             "Failed updating {} ({e}). Run Unfit Venuzdonoa as Administrator to toggle Hosts Web Shield.",
             path.display()
         )
     })?;
 
-    Ok(web_shield_status())
+    Ok(web_shield_status_at(path))
 }
 
 fn strip_shield_section(content: &str) -> String {
@@ -241,15 +297,52 @@ fn strip_shield_section(content: &str) -> String {
         content.find(HOSTS_MARKER_START),
         content.find(HOSTS_MARKER_END),
     ) {
-        let after_end = end + HOSTS_MARKER_END.len();
-        let before = content[..start].trim_end_matches(['\r', '\n']);
-        let after = content[after_end..].trim_start_matches(['\r', '\n']);
-        if after.is_empty() {
-            format!("{before}\n")
-        } else {
-            format!("{before}\n{after}\n")
+        if end >= start {
+            let after_end = end + HOSTS_MARKER_END.len();
+            let before = content[..start].trim_end_matches(['\r', '\n']);
+            let after = content[after_end..].trim_start_matches(['\r', '\n']);
+            return if after.is_empty() {
+                format!("{before}\n")
+            } else {
+                format!("{before}\n{after}\n")
+            };
         }
-    } else {
-        content.to_string()
+    }
+    content.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_web_shield_handles_non_utf8_and_readonly_hosts() {
+        let tmp_dir = std::env::temp_dir().join(format!("uv_hosts_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let hosts_p = tmp_dir.join("hosts");
+
+        // Windows-1251 bytes comment + normal loopback line
+        let mut raw = b"# ".to_vec();
+        raw.extend_from_slice(&[0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]);
+        raw.extend_from_slice(b"\r\n127.0.0.1 localhost\r\n");
+        fs::write(&hosts_p, raw).unwrap();
+
+        let mut perms = fs::metadata(&hosts_p).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&hosts_p, perms).unwrap();
+
+        let db = ThreatDatabase::with_builtin_signatures();
+        let st_on = set_web_shield_at(&hosts_p, true, &db).unwrap();
+        assert!(st_on.enabled);
+        assert!(st_on.blocked_domains_count >= 3);
+
+        let st_off = set_web_shield_at(&hosts_p, false, &db).unwrap();
+        assert!(!st_off.enabled);
+        assert_eq!(st_off.blocked_domains_count, 0);
+        let restored = fs::read_to_string(&hosts_p).unwrap();
+        assert!(restored.contains("127.0.0.1 localhost"));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

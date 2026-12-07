@@ -1,0 +1,17 @@
+[package]
+name = "unfit-setup"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+flate2 = "1.1"
+serde.workspace = true
+serde_json.workspace = true
+winreg.workspace = true
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3"

@@ -495,6 +495,9 @@ async fn update_threat_db(state: State<'_, AppState>) -> Result<FeedUpdateReport
         .map_err(|_| "DB lock poisoned".to_string())?
         .clone();
     let report = db_clone.update_from_feeds().await.map_err(|e| e.to_string())?;
+    if network_shield::web_shield_status().enabled {
+        let _ = network_shield::set_web_shield(true, &db_clone);
+    }
     if let Ok(mut guard) = state.engine.db.write() {
         *guard = db_clone;
     }
@@ -931,6 +934,9 @@ pub fn run() {
                             let maybe_clone = bg_engine.db.read().ok().map(|d| d.clone());
                             if let Some(mut db_clone) = maybe_clone {
                                 if let Ok(report) = db_clone.update_from_feeds().await {
+                                    if network_shield::web_shield_status().enabled {
+                                        let _ = network_shield::set_web_shield(true, &db_clone);
+                                    }
                                     if let Ok(mut w) = bg_engine.db.write() {
                                         *w = db_clone;
                                     }
