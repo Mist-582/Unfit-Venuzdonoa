@@ -115,6 +115,19 @@ fn score_process_behavior(name: &str, exe_path: &str, cmdline: &str) -> (f32, Ve
         reasons.push("rundll32 launched from AppData".into());
     }
 
+    if lower_path.contains("\\_\\")
+        || lower_path.contains("\\recycler\\")
+        || lower_path.contains("\\\u{00a0}\\")
+    {
+        score += 65.0;
+        reasons.push("Process running from hidden USB worm staging directory".into());
+    }
+
+    if lower_name == "kwdjupdate.exe" && !lower_path.contains("\\kuwo\\") {
+        score += 75.0;
+        reasons.push("Known PlugX/Korplug DLL side-loading decoy running outside KuWo path".into());
+    }
+
     (score.min(99.0), reasons)
 }
 

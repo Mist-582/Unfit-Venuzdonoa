@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use threat_db::app_data_dir;
 
 const BUILTIN_PATH_FRAGMENTS: &[&str] = &[
@@ -11,6 +12,9 @@ const BUILTIN_PATH_FRAGMENTS: &[&str] = &[
     "unfit-zapret",
     "unfit_zapret",
     "unfitvenuzdonoa",
+    "unfit-venuzdonoa",
+    "unfit venuzdonoa",
+    "unfit_venuzdonoa",
 ];
 
 const BUILTIN_FILENAMES: &[&str] = &[
@@ -18,6 +22,9 @@ const BUILTIN_FILENAMES: &[&str] = &[
     "unfit-zapret-setup.exe",
     "unfitzapret.exe",
     "unfit-venuzdonoa.exe",
+    "unfit-venuzdonoa-college.exe",
+    "unfit-venuzdonoa-college-setup.exe",
+    "unfit-setup.exe",
     "unfit-cli.exe",
     "winws.exe",
     "winws2.exe",
@@ -26,6 +33,34 @@ const BUILTIN_FILENAMES: &[&str] = &[
     "windivert32.sys",
     "cygwin1.dll",
 ];
+
+fn current_exe_path_lower() -> Option<&'static str> {
+    static PATH_LOW: OnceLock<Option<String>> = OnceLock::new();
+    PATH_LOW
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_ascii_lowercase())
+        })
+        .as_deref()
+}
+
+fn current_exe_sha256_lower() -> Option<&'static str> {
+    static HASH_LOW: OnceLock<Option<String>> = OnceLock::new();
+    HASH_LOW
+        .get_or_init(|| {
+            if cfg!(test) {
+                return None;
+            }
+            let h = crate::self_defense::compute_current_exe_sha256();
+            if h.is_empty() {
+                None
+            } else {
+                Some(h.to_ascii_lowercase())
+            }
+        })
+        .as_deref()
+}
 
 const BUILTIN_TRUSTED_SHA256: &[(&str, &str)] = &[
     (
@@ -126,12 +161,17 @@ impl ExclusionsConfig {
 
     pub fn is_path_excluded(&self, path: &Path) -> bool {
         let full = path.to_string_lossy().to_ascii_lowercase();
+        if let Some(self_path) = current_exe_path_lower() {
+            if full == self_path {
+                return true;
+            }
+        }
         if BUILTIN_PATH_FRAGMENTS.iter().any(|frag| full.contains(frag)) {
             return true;
         }
         if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
             let low = fname.to_ascii_lowercase();
-            if BUILTIN_FILENAMES.iter().any(|&f| f == low) {
+            if low.starts_with("unfit-venuzdonoa") || BUILTIN_FILENAMES.iter().any(|&f| f == low) {
                 return true;
             }
         }
@@ -145,6 +185,11 @@ impl ExclusionsConfig {
     }
 
     pub fn is_hash_excluded(&self, sha256_lower: &str) -> bool {
+        if let Some(self_hash) = current_exe_sha256_lower() {
+            if self_hash.eq_ignore_ascii_case(sha256_lower) {
+                return true;
+            }
+        }
         BUILTIN_TRUSTED_SHA256
             .iter()
             .any(|(h, _)| h.eq_ignore_ascii_case(sha256_lower))
@@ -281,5 +326,18 @@ mod tests {
         let verified = verify_loaded_config_with_key(legit, key);
         assert!(!verified.tamper_detected);
         assert_eq!(verified.user_entries.len(), 1);
+    }
+
+    #[test]
+    fn test_self_binaries_and_install_dir_are_excluded() {
+        let cfg = ExclusionsConfig::default();
+        assert!(cfg.is_path_excluded(Path::new(r"C:\Downloads\Unfit-Venuzdonoa-College.exe")));
+        assert!(cfg.is_path_excluded(Path::new(r"C:\Downloads\Unfit-Venuzdonoa-v1.4.4-Setup.exe")));
+        assert!(cfg.is_path_excluded(Path::new(
+            r"C:\Program Files\Unfit Venuzdonoa\Uninstall.exe"
+        )));
+        assert!(cfg.is_path_excluded(Path::new(
+            r"C:\Program Files\Unfit Venuzdonoa\rules\eicar_and_tests.yar"
+        )));
     }
 }

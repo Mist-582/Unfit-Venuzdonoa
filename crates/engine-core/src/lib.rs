@@ -1,3 +1,4 @@
+pub mod advanced_detectors;
 pub mod ai_engine;
 pub mod exclusions;
 pub mod hardening;

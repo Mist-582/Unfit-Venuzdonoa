@@ -28,6 +28,7 @@ const EMBEDDED_EICAR_YARA: &str = include_str!("../../../rules/eicar_and_tests.y
 const EMBEDDED_RANSOM_YARA: &str = include_str!("../../../rules/ransomware_heuristics.yar");
 const EMBEDDED_TROJAN_YARA: &str = include_str!("../../../rules/trojans_and_stealers.yar");
 const EMBEDDED_SCRIPT_YARA: &str = include_str!("../../../rules/suspicious_scripts.yar");
+const EMBEDDED_ADVANCED_YARA: &str = include_str!("../../../rules/usb_and_advanced_threats.yar");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,6 +122,7 @@ pub fn compile_yara_scanner() -> CompiledYara {
         ("embedded_ransom", EMBEDDED_RANSOM_YARA),
         ("embedded_trojan", EMBEDDED_TROJAN_YARA),
         ("embedded_script", EMBEDDED_SCRIPT_YARA),
+        ("embedded_advanced", EMBEDDED_ADVANCED_YARA),
     ] {
         if compiler.add_rules_str(src).is_ok() {
             loaded += 1;
@@ -153,6 +155,7 @@ pub fn compile_yara_scanner() -> CompiledYara {
                                     | "ransomware_heuristics.yar"
                                     | "trojans_and_stealers.yar"
                                     | "suspicious_scripts.yar"
+                                    | "usb_and_advanced_threats.yar"
                             )
                         )
                     {
@@ -337,6 +340,143 @@ pub fn scan_bytes_with_exclusions(
 
     let hash_hit = db.check_hash(&sha256_hex, Some(&md5_hex));
 
+    if let Some((lnk_name, lnk_reasons)) = crate::advanced_detectors::analyze_lnk_shortcut(path, data)
+    {
+        let mut quarantined = false;
+        if auto_quarantine {
+            if quarantine::quarantine_file(path, &lnk_name, 96.0).is_ok() {
+                quarantined = true;
+            }
+        }
+        return Some(ThreatFinding {
+            file_path: path.to_string_lossy().to_string(),
+            file_name: path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            sha256: sha256_hex,
+            size_bytes: size,
+            verdict: ThreatVerdict::Malicious,
+            detection_engine: "USB / LNK Behavioral Engine".into(),
+            threat_name: lnk_name,
+            ai_score: 96.0,
+            entropy: engine_asm::fast_shannon_entropy(data),
+            yara_matches: Vec::new(),
+            reasons: lnk_reasons,
+            auto_quarantined: quarantined,
+            detected_at: Utc::now().to_rfc3339(),
+        });
+    }
+
+    if let Some((bundle_name, bundle_reasons)) =
+        crate::advanced_detectors::detect_disk_sideloading_bundle(path, data)
+    {
+        let mut quarantined = false;
+        if auto_quarantine {
+            if quarantine::quarantine_file(path, &bundle_name, 97.5).is_ok() {
+                quarantined = true;
+            }
+        }
+        return Some(ThreatFinding {
+            file_path: path.to_string_lossy().to_string(),
+            file_name: path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            sha256: sha256_hex,
+            size_bytes: size,
+            verdict: ThreatVerdict::Malicious,
+            detection_engine: "DLL Side-Loading Detector".into(),
+            threat_name: bundle_name,
+            ai_score: 97.5,
+            entropy: engine_asm::fast_shannon_entropy(data),
+            yara_matches: Vec::new(),
+            reasons: bundle_reasons,
+            auto_quarantined: quarantined,
+            detected_at: Utc::now().to_rfc3339(),
+        });
+    }
+
+    let is_zip_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("zip"))
+        .unwrap_or(false);
+    if is_zip_ext && data.len() <= crate::advanced_detectors::MAX_ZIP_BYTES && data.starts_with(b"PK\x03\x04") {
+        let entries = crate::advanced_detectors::extract_zip_entries_in_memory(data);
+        if let Some((entry_name, bundle_name, mut reasons)) =
+            crate::advanced_detectors::detect_zip_bundle_threat(&entries)
+        {
+            reasons.insert(0, format!("Inside ZIP archive entry '{entry_name}'"));
+            let mut quarantined = false;
+            if auto_quarantine {
+                if quarantine::quarantine_file(path, &bundle_name, 97.0).is_ok() {
+                    quarantined = true;
+                }
+            }
+            return Some(ThreatFinding {
+                file_path: path.to_string_lossy().to_string(),
+                file_name: path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown")
+                    .to_string(),
+                sha256: sha256_hex,
+                size_bytes: size,
+                verdict: ThreatVerdict::Malicious,
+                detection_engine: "Archive Bundle Scanner (ZIP)".into(),
+                threat_name: bundle_name,
+                ai_score: 97.0,
+                entropy: engine_asm::fast_shannon_entropy(data),
+                yara_matches: Vec::new(),
+                reasons,
+                auto_quarantined: quarantined,
+                detected_at: Utc::now().to_rfc3339(),
+            });
+        }
+        for (entry_name, entry_bytes) in entries {
+            let vpath = path.join(&entry_name);
+            if let Some(inner) =
+                scan_bytes_with_exclusions(&vpath, &entry_bytes, db, yara, excl, false)
+            {
+                if inner.verdict == ThreatVerdict::Malicious {
+                    let mut reasons = inner.reasons;
+                    reasons.insert(
+                        0,
+                        format!("Archive entry '{entry_name}' flagged by {}", inner.detection_engine),
+                    );
+                    let mut quarantined = false;
+                    if auto_quarantine {
+                        if quarantine::quarantine_file(path, &inner.threat_name, inner.ai_score).is_ok() {
+                            quarantined = true;
+                        }
+                    }
+                    return Some(ThreatFinding {
+                        file_path: path.to_string_lossy().to_string(),
+                        file_name: path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("unknown")
+                            .to_string(),
+                        sha256: sha256_hex,
+                        size_bytes: size,
+                        verdict: ThreatVerdict::Malicious,
+                        detection_engine: format!("Archive Scanner (ZIP) · {}", inner.detection_engine),
+                        threat_name: inner.threat_name,
+                        ai_score: inner.ai_score,
+                        entropy: inner.entropy,
+                        yara_matches: inner.yara_matches,
+                        reasons,
+                        auto_quarantined: quarantined,
+                        detected_at: Utc::now().to_rfc3339(),
+                    });
+                }
+            }
+        }
+    }
+
     let mut yara_matches = Vec::new();
     if let Ok(res) = yara.scan_mem(data) {
         for r in res.rules {
@@ -461,6 +601,8 @@ fn should_skip_dir(path: &Path) -> bool {
         || s.contains("\\$recycle.bin")
         || s.contains("\\system volume information")
         || s.contains("\\unfitvenuzdonoa\\quarantine")
+        || s.contains("\\unfit venuzdonoa")
+        || s.contains("\\unfit-venuzdonoa")
         || s.contains("unfitzapret")
         || s.contains("unfit-zapret")
         || s.ends_with("\\.git")

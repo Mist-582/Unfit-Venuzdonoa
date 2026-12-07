@@ -118,6 +118,10 @@ impl ThreatDatabase {
             "027cc450ef5f8c5f653329641ec1fed91f694e0d229928963b30f6b0d7d3a745".into(),
             "Ransomware.NotPetya.Gen".into(),
         );
+        sha256_sigs.insert(
+            "7a96afab4d5fe08b1362fbf8a847655beeac16fe4496c965c8495f6bffaee98b".into(),
+            "Trojan.PlugX.USB.EncryptedPayload.WL".into(),
+        );
 
         for d in [
             "malware.wicar.org",

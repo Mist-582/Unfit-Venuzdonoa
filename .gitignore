@@ -23,6 +23,8 @@ quarantine/
 *.db.local
 Release-Builds/
 private-college-backup/
+вирус/
+*.malware.zip
 
 # IDE & Agent directories
 .gemini/

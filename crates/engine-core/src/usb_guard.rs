@@ -102,6 +102,8 @@ pub fn should_skip_unhide_entry(name: &str) -> bool {
         || low == "$recycle.bin"
         || low == "autorun.inf"
         || low == "desktop.ini"
+        || low == "_"
+        || low == "\u{00a0}"
         || low.ends_with(".lnk")
 }
 

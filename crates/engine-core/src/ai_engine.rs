@@ -406,6 +406,20 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
             }
         }
 
+        for (lolbin_pat, desc) in [
+            ("certutil -urlcache", "Certutil LOLBin remote download"),
+            ("bitsadmin /transfer", "Bitsadmin remote file transfer"),
+            ("attrib +h +s", "Hidden+System attribute hiding (USB worm technique)"),
+            ("rundll32 javascript:", "Rundll32 script execution"),
+            ("regsvr32 /i:http", "Regsvr32 remote scriptlet execution"),
+        ] {
+            if text.contains(lolbin_pat) {
+                script_hits += 2;
+                features[25] = 1.0;
+                reasons.push(desc.to_string());
+            }
+        }
+
         if is_script && script_hits >= 2 {
             file_type = format!("Script ({})", ext_lower.to_uppercase());
         }
