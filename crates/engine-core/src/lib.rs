@@ -3,16 +3,20 @@ pub mod ai_engine;
 pub mod exclusions;
 pub mod hardening;
 pub mod network_shield;
+pub mod pe_intel;
 pub mod process_guard;
 pub mod quarantine;
 pub mod ransomware;
 pub mod realtime;
+pub mod scan_cache;
 pub mod scanner;
 pub mod self_defense;
+pub mod trust;
 pub mod usb_guard;
 pub mod windows_repair;
 
 use boreal::Scanner as YaraScanner;
+use scan_cache::CleanScanCache;
 use scanner::{compile_yara_scanner, EcoConfig, ScanMode, ScanProgress, ScanSummary, ThreatFinding};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,11 +25,21 @@ use threat_db::ThreatDatabase;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+struct FlagResetGuard(Arc<AtomicBool>);
+impl Drop for FlagResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Central thread-safe Antivirus Engine state shared by the CLI and Tauri v2 backend.
 pub struct AntivirusEngine {
-    pub db: Arc<RwLock<ThreatDatabase>>,
+    pub db: Arc<RwLock<Arc<ThreatDatabase>>>,
     pub yara: Arc<RwLock<Arc<YaraScanner>>>,
     pub yara_loaded_files: Arc<RwLock<usize>>,
+    pub scan_cache: Arc<CleanScanCache>,
+    pub scan_in_progress: Arc<AtomicBool>,
+    pub db_updating: Arc<AtomicBool>,
     pub eco: Arc<RwLock<EcoConfig>>,
     pub exclusions: Arc<RwLock<exclusions::ExclusionsConfig>>,
     pub self_defense: Arc<self_defense::SelfDefenseGuard>,
@@ -49,12 +63,15 @@ impl Default for AntivirusEngine {
 
 impl AntivirusEngine {
     pub fn new() -> Self {
-        let db = ThreatDatabase::load_or_init();
+        let db = Arc::new(ThreatDatabase::load_or_init());
         let compiled = compile_yara_scanner();
         Self {
             db: Arc::new(RwLock::new(db)),
             yara: Arc::new(RwLock::new(Arc::new(compiled.scanner))),
             yara_loaded_files: Arc::new(RwLock::new(compiled.loaded_rule_files)),
+            scan_cache: Arc::new(CleanScanCache::load()),
+            scan_in_progress: Arc::new(AtomicBool::new(false)),
+            db_updating: Arc::new(AtomicBool::new(false)),
             eco: Arc::new(RwLock::new(EcoConfig::default())),
             exclusions: Arc::new(RwLock::new(exclusions::ExclusionsConfig::load())),
             self_defense: Arc::new(self_defense::SelfDefenseGuard::new()),
@@ -111,6 +128,8 @@ impl AntivirusEngine {
             );
         }
 
+        let _repair_guard = FlagResetGuard(Arc::clone(&self.repair_in_progress));
+
         let cfg = self
             .repair_config
             .read()
@@ -120,15 +139,17 @@ impl AntivirusEngine {
         let effective_deep_mode = match requested_deep_mode {
             windows_repair::DeepRepairMode::CheckAndRepairIfCorrupt => {
                 let now = chrono::Utc::now().timestamp();
-                let mut allow = true;
-                if let Ok(mut last_guard) = self.last_deep_repair_utc.lock() {
-                    if let Some(prev) = *last_guard {
-                        if now - prev < 6 * 3600 {
-                            allow = false;
+                let mut allow = trust::is_process_elevated();
+                if allow {
+                    if let Ok(mut last_guard) = self.last_deep_repair_utc.lock() {
+                        if let Some(prev) = *last_guard {
+                            if now - prev < 6 * 3600 {
+                                allow = false;
+                            }
                         }
-                    }
-                    if allow {
-                        *last_guard = Some(now);
+                        if allow {
+                            *last_guard = Some(now);
+                        }
                     }
                 }
                 if allow {
@@ -152,7 +173,6 @@ impl AntivirusEngine {
         if let Ok(mut guard) = self.last_repair_report.write() {
             *guard = Some(report.clone());
         }
-        self.repair_in_progress.store(false, Ordering::SeqCst);
         report
     }
 
@@ -165,6 +185,7 @@ impl AntivirusEngine {
         if let Ok(mut c) = self.yara_loaded_files.write() {
             *c = count;
         }
+        self.scan_cache.clear();
         count
     }
 
@@ -193,6 +214,24 @@ impl AntivirusEngine {
     where
         F: FnMut(ScanProgress) + Send,
     {
+        if self
+            .scan_in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            anyhow::bail!("Сканирование уже выполняется");
+        }
+        let _scan_guard = FlagResetGuard(Arc::clone(&self.scan_in_progress));
+
+        struct CancelClearGuard(Arc<Mutex<Option<Arc<AtomicBool>>>>);
+        impl Drop for CancelClearGuard {
+            fn drop(&mut self) {
+                if let Ok(mut g) = self.0.lock() {
+                    *g = None;
+                }
+            }
+        }
+
         let targets = match mode {
             ScanMode::Quick => scanner::quick_scan_paths(),
             ScanMode::Full => scanner::full_scan_paths(),
@@ -203,21 +242,21 @@ impl AntivirusEngine {
         if let Ok(mut guard) = self.active_scan_cancel.lock() {
             *guard = Some(Arc::clone(&cancel));
         }
+        let _cancel_guard = CancelClearGuard(Arc::clone(&self.active_scan_cancel));
 
-        let db = self.db.read().map_err(|_| anyhow::anyhow!("DB lock poisoned"))?.clone();
-        let yara = self
-            .yara
-            .read()
-            .map_err(|_| anyhow::anyhow!("YARA lock poisoned"))?
-            .clone();
+        let db = Arc::clone(&*self.db.read().map_err(|_| anyhow::anyhow!("DB lock poisoned"))?);
+        let yara = Arc::clone(&*self.yara.read().map_err(|_| anyhow::anyhow!("YARA lock poisoned"))?);
+        let rules_count = self.yara_loaded_files.read().map(|c| *c).unwrap_or(0);
         let eco = self.eco.read().map_err(|_| anyhow::anyhow!("Eco lock poisoned"))?.clone();
 
-        let summary = scanner::run_scan(
+        let summary = scanner::run_scan_with_cache(
             mode,
             targets,
             &db,
             &yara,
             &eco,
+            Some(&self.scan_cache),
+            rules_count,
             auto_quarantine,
             cancel,
             on_progress,
@@ -225,10 +264,6 @@ impl AntivirusEngine {
 
         for t in &summary.threats {
             self.record_threat(t.clone());
-        }
-
-        if let Ok(mut guard) = self.active_scan_cancel.lock() {
-            *guard = None;
         }
 
         Ok(summary)
@@ -250,16 +285,14 @@ mod tests {
     #[test]
     fn test_eicar_detection_via_yara_and_hash() {
         let engine = AntivirusEngine::new();
-        let mut eicar = Vec::with_capacity(68);
-        eicar.extend_from_slice(b"X5O!P%@AP[4\\PZX54(P^)7CC)7}");
-        eicar.extend_from_slice(b"$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*");
+        let eicar = scanner::eicar_test_bytes();
 
         let db = engine.db.read().unwrap();
         let yara = engine.yara.read().unwrap();
         let finding = scanner::scan_bytes(
             std::path::Path::new("eicar_memory_test.com"),
             &eicar,
-            &db,
+            db.as_ref(),
             &yara,
             false,
         )

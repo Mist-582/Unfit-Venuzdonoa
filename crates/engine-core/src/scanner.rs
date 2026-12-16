@@ -5,7 +5,10 @@
 //! 4) Goblin PE/ELF structural heuristics + 28-feature AI model (`ai_engine`)
 
 use crate::ai_engine::{analyze_with_ai, ThreatVerdict};
+use crate::pe_intel;
 use crate::quarantine;
+use crate::scan_cache::{file_mtime_secs, CleanScanCache};
+use crate::trust;
 use anyhow::Result;
 use boreal::{Compiler, Scanner as YaraScanner};
 use chrono::Utc;
@@ -24,11 +27,55 @@ use walkdir::WalkDir;
 
 const MAX_SCAN_FILE_BYTES: u64 = 128 * 1024 * 1024; // 128 MB cap per file for weak-PC safety
 
-const EMBEDDED_EICAR_YARA: &str = include_str!("../../../rules/eicar_and_tests.yar");
-const EMBEDDED_RANSOM_YARA: &str = include_str!("../../../rules/ransomware_heuristics.yar");
-const EMBEDDED_TROJAN_YARA: &str = include_str!("../../../rules/trojans_and_stealers.yar");
-const EMBEDDED_SCRIPT_YARA: &str = include_str!("../../../rules/suspicious_scripts.yar");
-const EMBEDDED_ADVANCED_YARA: &str = include_str!("../../../rules/usb_and_advanced_threats.yar");
+include!(concat!(env!("OUT_DIR"), "/embedded_yara.rs"));
+
+fn decode_xor_bytes(enc: &[u8]) -> Vec<u8> {
+    enc.iter()
+        .enumerate()
+        .map(|(idx, &b)| b ^ YARA_XOR_KEY[idx & 15].wrapping_add((idx as u8).wrapping_mul(31)))
+        .collect()
+}
+
+/// Return standard 68-byte EICAR test signature decoded at runtime so no plaintext EICAR literal sits in `.rdata`.
+pub fn eicar_test_bytes() -> Vec<u8> {
+    decode_xor_bytes(ENCODED_EICAR)
+}
+
+pub(crate) fn decode_xor_str(enc: &[u8]) -> String {
+    String::from_utf8(decode_xor_bytes(enc)).unwrap_or_default()
+}
+
+pub(crate) fn decoded_script_patterns() -> &'static [(String, &'static str)] {
+    static CACHE: std::sync::OnceLock<Vec<(String, &'static str)>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        ENCODED_SCRIPT_PATTERNS
+            .iter()
+            .map(|&(enc, desc)| (decode_xor_str(enc), desc))
+            .collect()
+    })
+}
+
+pub(crate) fn decoded_lolbin_patterns() -> &'static [(String, &'static str)] {
+    static CACHE: std::sync::OnceLock<Vec<(String, &'static str)>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        ENCODED_LOLBIN_PATTERNS
+            .iter()
+            .map(|&(enc, desc)| (decode_xor_str(enc), desc))
+            .collect()
+    })
+}
+
+pub(crate) fn tok_frombase64string() -> &'static str {
+    decoded_script_patterns()[1].0.as_str()
+}
+
+pub(crate) fn tok_invoke_expression() -> &'static str {
+    decoded_script_patterns()[2].0.as_str()
+}
+
+pub(crate) fn tok_downloadstring() -> &'static str {
+    decoded_script_patterns()[6].0.trim_end_matches('(')
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,62 +158,44 @@ pub struct CompiledYara {
     pub skipped_rule_files: usize,
 }
 
-/// Compile embedded rules + any synced `.yar` rules from `%LOCALAPPDATA%\UnfitVenuzdonoa\rules\`.
+/// Compile XOR-decoded embedded rules + validated synced `.yar` rules from `%LOCALAPPDATA%\UnfitVenuzdonoa\rules\`.
 pub fn compile_yara_scanner() -> CompiledYara {
     let mut compiler = Compiler::new();
     let mut loaded = 0usize;
     let mut skipped = 0usize;
 
-    for (name, src) in [
-        ("embedded_eicar", EMBEDDED_EICAR_YARA),
-        ("embedded_ransom", EMBEDDED_RANSOM_YARA),
-        ("embedded_trojan", EMBEDDED_TROJAN_YARA),
-        ("embedded_script", EMBEDDED_SCRIPT_YARA),
-        ("embedded_advanced", EMBEDDED_ADVANCED_YARA),
-    ] {
-        if compiler.add_rules_str(src).is_ok() {
-            loaded += 1;
-        } else {
-            skipped += 1;
-            let _ = name;
+    for (name, encoded) in ENCODED_YARA_RULES {
+        let decoded_bytes = decode_xor_bytes(encoded);
+        if let Ok(src) = String::from_utf8(decoded_bytes) {
+            if compiler.add_rules_str(&src).is_ok() {
+                loaded += 1;
+                continue;
+            }
         }
+        skipped += 1;
+        let _ = name;
     }
 
-    // Load workspace rules/ if present in dev runs, plus downloaded feeds dir
-    for dir in [PathBuf::from("rules"), downloaded_yara_dir()] {
-        if dir.is_dir() {
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let is_yar = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("yar") || e.eq_ignore_ascii_case("yara"))
-                        .unwrap_or(false);
-                    if !is_yar {
-                        continue;
-                    }
-                    // Skip embedded ones when scanning local rules/ folder to avoid duplicate rule name errors
-                    if dir == PathBuf::from("rules")
-                        && matches!(
-                            p.file_name().and_then(|n| n.to_str()),
-                            Some(
-                                "eicar_and_tests.yar"
-                                    | "ransomware_heuristics.yar"
-                                    | "trojans_and_stealers.yar"
-                                    | "suspicious_scripts.yar"
-                                    | "usb_and_advanced_threats.yar"
-                            )
-                        )
-                    {
-                        continue;
-                    }
-                    if let Ok(content) = fs::read_to_string(&p) {
-                        if compiler.add_rules_str(&content).is_ok() {
-                            loaded += 1;
-                        } else {
-                            skipped += 1;
-                        }
+    // Load only downloaded threat-feed YARA rules (with scratch pre-validation per file)
+    let dir = downloaded_yara_dir();
+    if dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let is_yar = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("yar") || e.eq_ignore_ascii_case("yara"))
+                    .unwrap_or(false);
+                if !is_yar {
+                    continue;
+                }
+                if let Ok(content) = fs::read_to_string(&p) {
+                    let mut scratch = Compiler::new();
+                    if scratch.add_rules_str(&content).is_ok() && compiler.add_rules_str(&content).is_ok() {
+                        loaded += 1;
+                    } else {
+                        skipped += 1;
                     }
                 }
             }
@@ -180,68 +209,55 @@ pub fn compile_yara_scanner() -> CompiledYara {
     }
 }
 
-/// Offline Authenticode cryptographic verification via Windows WinVerifyTrust.
-/// Returns `true` only if the PE has an intact signature chained to a Windows Trusted Root CA.
+/// Offline Authenticode + Windows Catalog digital signature verification.
 pub fn verify_authenticode_signature(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Security::WinTrust::{
-            WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
-            WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
-            WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
-        };
+    trust::verify_windows_signature(path)
+}
 
-        if !path.is_file() {
+/// Strict magic-bytes sniffer that skips scanning genuine inert media/font files unless polyglot markers appear.
+fn is_verified_inert_media(path: &Path, data: &[u8]) -> bool {
+    if data.len() < 16 {
+        return false;
+    }
+    let ext = match path.extension().and_then(|e| e.to_str()) {
+        Some(e) => e.to_ascii_lowercase(),
+        None => return false,
+    };
+    let magic_ok = match ext.as_str() {
+        "png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => data.starts_with(b"\xFF\xD8\xFF"),
+        "gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        "webp" => data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP",
+        "bmp" => data.starts_with(b"BM"),
+        "mp3" => data.starts_with(b"ID3") || (data[0] == 0xFF && (data[1] & 0xE0) == 0xE0),
+        "mp4" | "mov" | "m4a" | "m4v" => data.len() >= 12 && &data[4..8] == b"ftyp",
+        "mkv" | "webm" => data.starts_with(b"\x1A\x45\xDF\xA3"),
+        "avi" => data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI ",
+        "wav" => data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE",
+        "flac" => data.starts_with(b"fLaC"),
+        "ogg" => data.starts_with(b"OggS"),
+        "woff" => data.starts_with(b"wOFF"),
+        "woff2" => data.starts_with(b"wOF2"),
+        "ttf" => data.starts_with(b"\x00\x01\x00\x00"),
+        "otf" => data.starts_with(b"OTTO"),
+        _ => false,
+    };
+    if !magic_ok {
+        return false;
+    }
+
+    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]).to_ascii_lowercase();
+    let tail = if data.len() > 4096 {
+        String::from_utf8_lossy(&data[data.len() - 4096..]).to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    for snippet in [&head, &tail] {
+        if snippet.contains("<?php") || snippet.contains("<script") || snippet.contains("powershell") {
             return false;
         }
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-
-        let mut file_info = WINTRUST_FILE_INFO {
-            cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
-            pcwszFilePath: wide.as_ptr(),
-            hFile: core::ptr::null_mut(),
-            pgKnownSubject: core::ptr::null_mut(),
-        };
-
-        let mut guid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-        let mut wt_data: WINTRUST_DATA = unsafe { core::mem::zeroed() };
-        wt_data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
-        wt_data.dwUIChoice = WTD_UI_NONE;
-        wt_data.fdwRevocationChecks = WTD_REVOKE_NONE;
-        wt_data.dwUnionChoice = WTD_CHOICE_FILE;
-        wt_data.Anonymous = WINTRUST_DATA_0 {
-            pFile: &mut file_info,
-        };
-        wt_data.dwStateAction = WTD_STATEACTION_VERIFY;
-        wt_data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-
-        let status = unsafe {
-            WinVerifyTrust(
-                core::ptr::null_mut(),
-                &mut guid,
-                (&mut wt_data as *mut WINTRUST_DATA).cast(),
-            )
-        };
-        wt_data.dwStateAction = WTD_STATEACTION_CLOSE;
-        unsafe {
-            WinVerifyTrust(
-                core::ptr::null_mut(),
-                &mut guid,
-                (&mut wt_data as *mut WINTRUST_DATA).cast(),
-            );
-        }
-        status == 0
     }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        false
-    }
+    true
 }
 
 /// Scan a single file synchronously across Hash DB, YARA (`boreal`), ASM/SIMD, and AI engine.
@@ -264,6 +280,29 @@ pub fn scan_single_file_with_exclusions(
     max_file_bytes: u64,
     auto_quarantine: bool,
 ) -> Option<ThreatFinding> {
+    scan_single_file_cached(
+        path,
+        db,
+        yara,
+        excl,
+        None,
+        0,
+        max_file_bytes,
+        auto_quarantine,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn scan_single_file_cached(
+    path: &Path,
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    excl: &crate::exclusions::ExclusionsConfig,
+    scan_cache: Option<&CleanScanCache>,
+    rules_count: usize,
+    max_file_bytes: u64,
+    auto_quarantine: bool,
+) -> Option<ThreatFinding> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -280,6 +319,13 @@ pub fn scan_single_file_with_exclusions(
         || excl.is_path_excluded(path)
     {
         return None;
+    }
+
+    let mtime = file_mtime_secs(&meta);
+    if let Some(cache) = scan_cache {
+        if cache.is_clean(path, size, mtime, db.db_generation, rules_count) {
+            return None;
+        }
     }
 
     // Zero-copy mmap for files >= 4KB, standard read for tiny files
@@ -301,7 +347,13 @@ pub fn scan_single_file_with_exclusions(
         &owned_buf
     };
 
-    scan_bytes_with_exclusions(path, data, db, yara, excl, auto_quarantine)
+    let finding = scan_bytes_with_depth(path, data, db, yara, excl, auto_quarantine, 0);
+    if finding.is_none() {
+        if let Some(cache) = scan_cache {
+            cache.mark_clean(path, size, mtime, db.db_generation, rules_count);
+        }
+    }
+    finding
 }
 
 /// Scan an in-memory byte slice across Hash DB, YARA (`boreal`), ASM/SIMD, and AI engine.
@@ -313,7 +365,7 @@ pub fn scan_bytes(
     auto_quarantine: bool,
 ) -> Option<ThreatFinding> {
     let excl = crate::exclusions::ExclusionsConfig::load();
-    scan_bytes_with_exclusions(path, data, db, yara, &excl, auto_quarantine)
+    scan_bytes_with_depth(path, data, db, yara, &excl, auto_quarantine, 0)
 }
 
 pub fn scan_bytes_with_exclusions(
@@ -324,19 +376,40 @@ pub fn scan_bytes_with_exclusions(
     excl: &crate::exclusions::ExclusionsConfig,
     auto_quarantine: bool,
 ) -> Option<ThreatFinding> {
+    scan_bytes_with_depth(path, data, db, yara, excl, auto_quarantine, 0)
+}
+
+fn scan_bytes_with_depth(
+    path: &Path,
+    data: &[u8],
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    excl: &crate::exclusions::ExclusionsConfig,
+    auto_quarantine: bool,
+    depth: u8,
+) -> Option<ThreatFinding> {
     if data.is_empty() {
         return None;
     }
-    if excl.is_path_excluded(path) {
+    if depth == 0 && excl.is_path_excluded(path) {
+        return None;
+    }
+    if is_verified_inert_media(path, data) {
         return None;
     }
     let size = data.len() as u64;
 
-    let sha256_hex = hex::encode(Sha256::digest(data));
+    let mut sha256_hasher = Sha256::new();
+    let mut md5_hasher = Md5::new();
+    for chunk in data.chunks(262_144) {
+        sha256_hasher.update(chunk);
+        md5_hasher.update(chunk);
+    }
+    let sha256_hex = hex::encode(sha256_hasher.finalize());
     if excl.is_hash_excluded(&sha256_hex) {
         return None;
     }
-    let md5_hex = hex::encode(Md5::digest(data));
+    let md5_hex = hex::encode(md5_hasher.finalize());
 
     let hash_hit = db.check_hash(&sha256_hex, Some(&md5_hex));
 
@@ -369,12 +442,44 @@ pub fn scan_bytes_with_exclusions(
         });
     }
 
-    if let Some((bundle_name, bundle_reasons)) =
-        crate::advanced_detectors::detect_disk_sideloading_bundle(path, data)
+    if depth == 0 {
+        if let Some((bundle_name, bundle_reasons)) =
+            crate::advanced_detectors::detect_disk_sideloading_bundle(path, data)
+        {
+            let mut quarantined = false;
+            if auto_quarantine {
+                if quarantine::quarantine_file(path, &bundle_name, 97.5).is_ok() {
+                    quarantined = true;
+                }
+            }
+            return Some(ThreatFinding {
+                file_path: path.to_string_lossy().to_string(),
+                file_name: path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown")
+                    .to_string(),
+                sha256: sha256_hex,
+                size_bytes: size,
+                verdict: ThreatVerdict::Malicious,
+                detection_engine: "DLL Side-Loading Detector".into(),
+                threat_name: bundle_name,
+                ai_score: 97.5,
+                entropy: engine_asm::fast_shannon_entropy(data),
+                yara_matches: Vec::new(),
+                reasons: bundle_reasons,
+                auto_quarantined: quarantined,
+                detected_at: Utc::now().to_rfc3339(),
+            });
+        }
+    }
+
+    if let Some((doc_name, doc_reasons)) = crate::advanced_detectors::analyze_pdf_threat(path, data)
+        .or_else(|| crate::advanced_detectors::analyze_office_threat(path, data))
     {
         let mut quarantined = false;
-        if auto_quarantine {
-            if quarantine::quarantine_file(path, &bundle_name, 97.5).is_ok() {
+        if auto_quarantine && depth == 0 {
+            if quarantine::quarantine_file(path, &doc_name, 94.0).is_ok() {
                 quarantined = true;
             }
         }
@@ -388,12 +493,12 @@ pub fn scan_bytes_with_exclusions(
             sha256: sha256_hex,
             size_bytes: size,
             verdict: ThreatVerdict::Malicious,
-            detection_engine: "DLL Side-Loading Detector".into(),
-            threat_name: bundle_name,
-            ai_score: 97.5,
+            detection_engine: "Document / Macro / PDF Analyzer".into(),
+            threat_name: doc_name,
+            ai_score: 94.0,
             entropy: engine_asm::fast_shannon_entropy(data),
             yara_matches: Vec::new(),
-            reasons: bundle_reasons,
+            reasons: doc_reasons,
             auto_quarantined: quarantined,
             detected_at: Utc::now().to_rfc3339(),
         });
@@ -404,14 +509,14 @@ pub fn scan_bytes_with_exclusions(
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("zip"))
         .unwrap_or(false);
-    if is_zip_ext && data.len() <= crate::advanced_detectors::MAX_ZIP_BYTES && data.starts_with(b"PK\x03\x04") {
+    if is_zip_ext && depth < 2 && data.len() <= crate::advanced_detectors::MAX_ZIP_BYTES && data.starts_with(b"PK\x03\x04") {
         let entries = crate::advanced_detectors::extract_zip_entries_in_memory(data);
         if let Some((entry_name, bundle_name, mut reasons)) =
             crate::advanced_detectors::detect_zip_bundle_threat(&entries)
         {
             reasons.insert(0, format!("Inside ZIP archive entry '{entry_name}'"));
             let mut quarantined = false;
-            if auto_quarantine {
+            if auto_quarantine && depth == 0 {
                 if quarantine::quarantine_file(path, &bundle_name, 97.0).is_ok() {
                     quarantined = true;
                 }
@@ -439,7 +544,7 @@ pub fn scan_bytes_with_exclusions(
         for (entry_name, entry_bytes) in entries {
             let vpath = path.join(&entry_name);
             if let Some(inner) =
-                scan_bytes_with_exclusions(&vpath, &entry_bytes, db, yara, excl, false)
+                scan_bytes_with_depth(&vpath, &entry_bytes, db, yara, excl, false, depth + 1)
             {
                 if inner.verdict == ThreatVerdict::Malicious {
                     let mut reasons = inner.reasons;
@@ -484,17 +589,33 @@ pub fn scan_bytes_with_exclusions(
         }
     }
 
-    let ai = analyze_with_ai(path, data);
+    let pe_rep = pe_intel::inspect_pe_deep(data);
+    let imphash_hit = pe_rep
+        .as_ref()
+        .and_then(|r| r.imphash.as_deref())
+        .and_then(|imp| db.check_imphash(imp));
 
-    // For digitally signed executables that were only flagged by heuristics (or generic Process_Injection_APIs),
-    // verify the cryptographic signature offline via WinVerifyTrust before raising an alert.
+    let mut ai = analyze_with_ai(path, data);
+    if let Some(ref rep) = pe_rep {
+        if rep.risk_boost > 0.0 {
+            ai.ai_score = (ai.ai_score + rep.risk_boost * 100.0).min(100.0);
+            ai.reasons.extend(rep.indicators.iter().cloned());
+            if rep.ep_in_writable_section && rep.ep_outside_code_section && ai.verdict == ThreatVerdict::Clean {
+                ai.verdict = ThreatVerdict::Suspicious;
+            }
+        }
+    }
+
+    // For digitally signed executables (Authenticode OR Windows Catalog) flagged only by heuristics or generic Process_Injection_APIs,
+    // verify the cryptographic signature before raising a false-positive alert.
     let only_generic_yara =
         yara_matches.len() == 1 && yara_matches[0] == "Process_Injection_APIs";
     if hash_hit.is_none()
-        && ai.has_pe_signature
+        && imphash_hit.is_none()
+        && depth == 0
         && path.is_file()
         && ((yara_matches.is_empty() && ai.verdict != ThreatVerdict::Clean) || only_generic_yara)
-        && verify_authenticode_signature(path)
+        && trust::verify_windows_signature(path)
     {
         return None;
     }
@@ -503,6 +624,13 @@ pub fn scan_bytes_with_exclusions(
         let mut r = ai.reasons;
         r.insert(0, format!("Exact cryptographic hash match: {sig_name}"));
         (ThreatVerdict::Malicious, "Signature Hash DB", sig_name, r)
+    } else if let Some(imp_name) = imphash_hit {
+        if depth == 0 && path.is_file() && trust::verify_windows_signature(path) {
+            return None;
+        }
+        let mut r = ai.reasons;
+        r.insert(0, format!("PE Import Hash (imphash) match: {imp_name}"));
+        (ThreatVerdict::Malicious, "PE Imphash DB", imp_name, r)
     } else if !yara_matches.is_empty() {
         let mut r = ai.reasons;
         r.insert(0, format!("YARA rule match: {}", yara_matches.join(", ")));
@@ -596,7 +724,7 @@ pub fn full_scan_paths() -> Vec<PathBuf> {
 }
 
 fn should_skip_dir(path: &Path) -> bool {
-    let s = path.to_string_lossy().to_ascii_lowercase();
+    let s = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
     s.contains("\\windows\\winsxs")
         || s.contains("\\$recycle.bin")
         || s.contains("\\system volume information")
@@ -617,6 +745,36 @@ pub fn run_scan<F>(
     db: &ThreatDatabase,
     yara: &YaraScanner,
     eco: &EcoConfig,
+    auto_quarantine: bool,
+    cancel_flag: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<ScanSummary>
+where
+    F: FnMut(ScanProgress) + Send,
+{
+    run_scan_with_cache(
+        mode,
+        targets,
+        db,
+        yara,
+        eco,
+        None,
+        0,
+        auto_quarantine,
+        cancel_flag,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_scan_with_cache<F>(
+    mode: ScanMode,
+    targets: Vec<PathBuf>,
+    db: &ThreatDatabase,
+    yara: &YaraScanner,
+    eco: &EcoConfig,
+    scan_cache: Option<&CleanScanCache>,
+    rules_count: usize,
     auto_quarantine: bool,
     cancel_flag: Arc<AtomicBool>,
     mut on_progress: F,
@@ -694,6 +852,30 @@ where
     }
 
     let total_files = files.len();
+    if cancel_flag.load(Ordering::Relaxed) {
+        on_progress(ScanProgress {
+            scanned_files: 0,
+            total_files,
+            bytes_scanned: 0,
+            threats_found: 0,
+            current_file: "Сканирование остановлено пользователем".into(),
+            speed_mb_s: 0.0,
+            percent: 0.0,
+            phase: "Отменено".into(),
+            finished: true,
+            cancelled: true,
+        });
+        return Ok(ScanSummary {
+            mode,
+            scanned_files: 0,
+            bytes_scanned: 0,
+            duration_ms: start.elapsed().as_millis(),
+            throughput_mb_s: 0.0,
+            threats: Vec::new(),
+            cancelled: true,
+        });
+    }
+
     on_progress(ScanProgress {
         scanned_files: 0,
         total_files,
@@ -704,7 +886,7 @@ where
         percent: 0.0,
         phase: "Сканирование".into(),
         finished: false,
-        cancelled: cancel_flag.load(Ordering::Relaxed),
+        cancelled: false,
     });
     let scanned_files = Arc::new(AtomicUsize::new(0));
     let bytes_scanned = Arc::new(AtomicU64::new(0));
@@ -738,11 +920,13 @@ where
                         return;
                     }
                     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-                    let finding = scan_single_file_with_exclusions(
+                    let finding = scan_single_file_cached(
                         path,
                         db,
                         yara,
                         &excl,
+                        scan_cache,
+                        rules_count,
                         max_bytes,
                         auto_quarantine,
                     );
@@ -823,6 +1007,10 @@ where
             finished: true,
             cancelled,
         });
+
+        if let Some(cache) = scan_cache {
+            let _ = cache.save_if_dirty();
+        }
 
         Ok(ScanSummary {
             mode,

@@ -325,15 +325,27 @@ export const ScannerView: React.FC<Props> = ({
                 {pct.toFixed(1)}%
               </span>
             </div>
-            <span className="font-mono" style={{ color: "var(--muted)" }}>
-              {progress?.phase === "Индексация файлов"
-                ? `Найдено: ${(progress?.total_files ?? 0).toLocaleString()} файлов...`
-                : `Проверено: ${(progress?.scanned_files ?? 0).toLocaleString()} из ${(
-                    progress?.total_files ?? 0
-                  ).toLocaleString()} файлов (${pct.toFixed(1)}%) · ${(
-                    progress?.speed_mb_s ?? 0
-                  ).toFixed(1)} MB/s · Угроз: ${progress?.threats_found ?? 0}`}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono" style={{ color: "var(--muted)" }}>
+                {progress?.phase === "Индексация файлов"
+                  ? `Найдено: ${(progress?.total_files ?? 0).toLocaleString()} файлов...`
+                  : `Проверено: ${(progress?.scanned_files ?? 0).toLocaleString()} из ${(
+                      progress?.total_files ?? 0
+                    ).toLocaleString()} файлов (${pct.toFixed(1)}%) · ${(
+                      progress?.speed_mb_s ?? 0
+                    ).toFixed(1)} MB/s · Угроз: ${progress?.threats_found ?? 0}`}
+              </span>
+              {scanning && (
+                <button
+                  onClick={onCancelScan}
+                  className="btn-cta px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5"
+                  style={{ background: "var(--danger)", color: "#fff" }}
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  Остановить
+                </button>
+              )}
+            </div>
           </div>
           <div className="w-full h-2.5 rounded-full overflow-hidden" style={{ background: "var(--surface-2)" }}>
             <div

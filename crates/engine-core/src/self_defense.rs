@@ -65,13 +65,7 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 
 #[cfg(windows)]
 fn is_elevated_admin() -> bool {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new("net")
-        .arg("session")
-        .creation_flags(0x0800_0000)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    crate::trust::is_process_elevated()
 }
 
 #[cfg(not(windows))]
@@ -128,6 +122,23 @@ fn read_machine_guid() -> String {
     String::new()
 }
 
+/// Returns `true` when the admin-protected `.shield_key` exists on disk but cannot be read by an unelevated process.
+pub fn is_tamper_key_admin_locked() -> bool {
+    #[cfg(windows)]
+    {
+        if let Ok(pd) = std::env::var("ProgramData") {
+            let candidate = PathBuf::from(pd).join("UnfitVenuzdonoa").join(".shield_key");
+            if candidate.exists() {
+                return matches!(
+                    fs::read(&candidate),
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+                );
+            }
+        }
+    }
+    false
+}
+
 /// Load or generate per-machine secret key for signing protected antivirus configuration.
 pub fn load_or_create_tamper_key() -> Vec<u8> {
     let key_path = secret_key_path();
@@ -137,6 +148,9 @@ pub fn load_or_create_tamper_key() -> Vec<u8> {
 
     let secret_bytes: Vec<u8> = match fs::read(&key_path) {
         Ok(b) if b.len() >= 32 => b,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Vec::new();
+        }
         _ => {
             let mut buf = vec![0u8; 32];
             rand::thread_rng().fill_bytes(&mut buf);
@@ -208,7 +222,6 @@ pub fn harden_protected_paths_acl() -> bool {
     let mut ok_any = false;
     for p in [
         data.join("exclusions.json"),
-        data.join("rules"),
         data.join("quarantine"),
     ] {
         if p.exists() && harden_single_path_readonly_for_users(&p) {

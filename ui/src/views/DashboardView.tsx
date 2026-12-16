@@ -46,6 +46,7 @@ interface Props {
   scanProgress: ScanProgress | null;
   usbProgress: UsbScanProgress | null;
   onCancelScan: () => void;
+  onCancelUsbScan: () => void;
   onQuickScan: () => void;
   onFullScan: () => void;
   onToggleRealtime: (next: boolean) => void;
@@ -69,6 +70,7 @@ export const DashboardView: React.FC<Props> = ({
   scanProgress,
   usbProgress,
   onCancelScan,
+  onCancelUsbScan,
   onQuickScan,
   onFullScan,
   onToggleRealtime,
@@ -218,8 +220,9 @@ export const DashboardView: React.FC<Props> = ({
 
               <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 mt-5">
                 <button
+                  disabled={scanning}
                   onClick={onQuickScan}
-                  className="btn-cta px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2"
+                  className="btn-cta px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 disabled:opacity-50"
                   style={{
                     background: "var(--primary)",
                     color: "#ffffff",
@@ -230,8 +233,9 @@ export const DashboardView: React.FC<Props> = ({
                   Быстрая проверка
                 </button>
                 <button
+                  disabled={scanning}
                   onClick={onFullScan}
-                  className="btn-cta px-4 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-2 card-sub"
+                  className="btn-cta px-4 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-2 card-sub disabled:opacity-50"
                 >
                   <HardDrive className="w-4 h-4" />
                   Полная проверка
@@ -407,6 +411,14 @@ export const DashboardView: React.FC<Props> = ({
                     className="card-sub px-3 py-1.5 text-xs font-semibold"
                   >
                     Открыть USB-щит
+                  </button>
+                  <button
+                    onClick={onCancelUsbScan}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1"
+                    style={{ background: "var(--danger)", color: "#fff" }}
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    Стоп
                   </button>
                 </div>
               </div>

@@ -348,7 +348,12 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
                 let in_win_sys_dir = path_str.contains("\\windows\\system32\\")
                     || path_str.contains("\\windows\\syswow64\\")
                     || path_str.contains("\\windows\\winsxs\\")
-                    || path_str.contains("\\windows\\boot\\");
+                    || path_str.contains("\\windows\\boot\\")
+                    || path_str.contains("\\windows.old\\")
+                    || path_str.contains("\\$windows.~bt\\")
+                    || path_str.contains("\\windows\\softwaredistribution\\")
+                    || path_str.contains("\\windows\\systemapps\\")
+                    || path_str.contains("\\windowsapps\\");
                 if !has_signature
                     && CRITICAL_WIN_BINARIES.iter().any(|b| name_lower == *b)
                     && !in_win_sys_dir
@@ -377,27 +382,17 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
         ext_lower.as_str(),
         "ps1" | "bat" | "cmd" | "vbs" | "vbe" | "js" | "jse" | "hta" | "wsf" | "py"
     );
+    let is_passive_doc_or_code = matches!(
+        ext_lower.as_str(),
+        "txt" | "log" | "md" | "json" | "toml" | "yaml" | "yml" | "csv" | "ini" | "rs" | "yar" | "yara" | "wl" | "html" | "css"
+    );
     let mut script_hits = 0usize;
-    if is_script || features[6] == 0.0 {
+    if is_script || (features[6] == 0.0 && !is_passive_doc_or_code) {
         let sample_len = data.len().min(262_144);
         let text = String::from_utf8_lossy(&data[..sample_len]).to_ascii_lowercase();
 
-        for (idx, (pattern, desc)) in [
-            ("-encodedcommand", "Encoded PowerShell command"),
-            ("frombase64string", "Base64 payload decoding"),
-            ("invoke-expression", "Dynamic Invoke-Expression execution"),
-            ("amsiutils", "AMSI bypass attempt"),
-            ("vssadmin delete shadows", "Shadow copy wipe command"),
-            ("wscript.shell", "WScript.Shell command execution"),
-            ("downloadstring(", "Remote script download cradle"),
-            ("urldownloadtofile", "File download API in script"),
-            ("add-mppreference -exclusionpath", "Defender exclusion tampering"),
-            ("net user ", "Account manipulation command"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if text.contains(pattern) {
+        for (idx, (pattern, desc)) in crate::scanner::decoded_script_patterns().iter().enumerate() {
+            if text.contains(pattern.as_str()) {
                 script_hits += 1;
                 if 19 + idx < 28 {
                     features[19 + idx] = 1.0;
@@ -406,17 +401,11 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
             }
         }
 
-        for (lolbin_pat, desc) in [
-            ("certutil -urlcache", "Certutil LOLBin remote download"),
-            ("bitsadmin /transfer", "Bitsadmin remote file transfer"),
-            ("attrib +h +s", "Hidden+System attribute hiding (USB worm technique)"),
-            ("rundll32 javascript:", "Rundll32 script execution"),
-            ("regsvr32 /i:http", "Regsvr32 remote scriptlet execution"),
-        ] {
-            if text.contains(lolbin_pat) {
+        for (lolbin_pat, desc) in crate::scanner::decoded_lolbin_patterns() {
+            if text.contains(lolbin_pat.as_str()) {
                 script_hits += 2;
                 features[25] = 1.0;
-                reasons.push(desc.to_string());
+                reasons.push((*desc).to_string());
             }
         }
 

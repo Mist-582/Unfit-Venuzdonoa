@@ -65,6 +65,11 @@ export const SettingsView: React.FC<Props> = ({
   const [kasperskyKey, setKasperskyKey] = useState("");
   const [vtKey, setVtKey] = useState("");
   const [mbKey, setMbKey] = useState("");
+  const [keyStatus, setKeyStatus] = useState<{
+    kaspersky_opentip?: string;
+    virustotal?: string;
+    malwarebazaar?: string;
+  }>({});
   const [exclusions, setExclusions] = useState<ExclusionItem[]>([]);
   const [newExclusion, setNewExclusion] = useState("");
   const [justAddedExclusion, setJustAddedExclusion] = useState(false);
@@ -76,8 +81,13 @@ export const SettingsView: React.FC<Props> = ({
   });
 
   useEffect(() => {
+    setEco(overview.eco);
+  }, [overview.eco]);
+
+  useEffect(() => {
     api.getFeedsCatalog().then(setFeeds).catch(() => {});
     api.listExclusions().then(setExclusions).catch(() => {});
+    api.getCloudKeysStatus().then(setKeyStatus).catch(() => {});
     api
       .getAutoUpdateConfig()
       .then((cfg) => {
@@ -153,6 +163,7 @@ export const SettingsView: React.FC<Props> = ({
         virustotal: vtKey.trim() || undefined,
         malwarebazaar: mbKey.trim() || undefined,
       });
+      setKeyStatus(await api.getCloudKeysStatus());
       onStatusMessage("API-ключи облачной разведки сохранены в сессии.");
     } catch (e) {
       onStatusMessage(String(e));
@@ -360,11 +371,24 @@ export const SettingsView: React.FC<Props> = ({
         </div>
 
         {syncReport && (
-          <div className="card-sub p-3 text-xs space-y-1">
+          <div className="card-sub p-3 text-xs space-y-1.5">
             <div className="font-semibold" style={{ color: "var(--success)" }}>
-              Синхронизация завершена: {syncReport.total_hashes} хешей · {syncReport.total_domains} доменов ·{" "}
-              {syncReport.total_ips} C2 IP · {syncReport.yara_files_saved} YARA файлов
+              Синхронизация завершена ({syncReport.feed_results.filter((f) => f.ok).length}/
+              {syncReport.feed_results.length} источников): {syncReport.total_hashes} хешей ·{" "}
+              {syncReport.total_domains} доменов · {syncReport.total_ips} C2 IP ·{" "}
+              {syncReport.yara_files_saved} YARA файлов
             </div>
+            {syncReport.feed_results.some((f) => !f.ok) && (
+              <div className="text-[11px] space-y-0.5" style={{ color: "var(--warning)" }}>
+                {syncReport.feed_results
+                  .filter((f) => !f.ok)
+                  .map((f) => (
+                    <div key={f.id}>
+                      • {f.name}: {f.error || "ошибка загрузки"}
+                    </div>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -376,27 +400,48 @@ export const SettingsView: React.FC<Props> = ({
             <Cloud className="w-4 h-4" style={{ color: "var(--secondary)" }} />
             API ключи облачной разведки (Опционально)
           </h3>
-          <input
-            type="password"
-            value={kasperskyKey}
-            onChange={(e) => setKasperskyKey(e.target.value)}
-            placeholder="Kaspersky OpenTIP x-api-key"
-            className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
-          />
-          <input
-            type="password"
-            value={vtKey}
-            onChange={(e) => setVtKey(e.target.value)}
-            placeholder="VirusTotal v3 x-apikey"
-            className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
-          />
-          <input
-            type="password"
-            value={mbKey}
-            onChange={(e) => setMbKey(e.target.value)}
-            placeholder="abuse.ch MalwareBazaar Auth-Key"
-            className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
-          />
+          <div className="space-y-1">
+            {keyStatus.kaspersky_opentip && (
+              <div className="text-[11px] font-semibold" style={{ color: "var(--success)" }}>
+                ✓ Kaspersky OpenTIP: Настроен
+              </div>
+            )}
+            <input
+              type="password"
+              value={kasperskyKey}
+              onChange={(e) => setKasperskyKey(e.target.value)}
+              placeholder="Kaspersky OpenTIP x-api-key"
+              className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            {keyStatus.virustotal && (
+              <div className="text-[11px] font-semibold" style={{ color: "var(--success)" }}>
+                ✓ VirusTotal v3: Настроен
+              </div>
+            )}
+            <input
+              type="password"
+              value={vtKey}
+              onChange={(e) => setVtKey(e.target.value)}
+              placeholder="VirusTotal v3 x-apikey"
+              className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            {keyStatus.malwarebazaar && (
+              <div className="text-[11px] font-semibold" style={{ color: "var(--success)" }}>
+                ✓ MalwareBazaar: Настроен
+              </div>
+            )}
+            <input
+              type="password"
+              value={mbKey}
+              onChange={(e) => setMbKey(e.target.value)}
+              placeholder="abuse.ch MalwareBazaar Auth-Key"
+              className="w-full px-3 py-2 rounded-lg text-xs font-mono card-sub focus:outline-none"
+            />
+          </div>
           <button
             onClick={handleSaveCloudKeys}
             className="px-4 py-2 rounded-lg text-xs font-semibold"
@@ -471,7 +516,7 @@ export const SettingsView: React.FC<Props> = ({
               <button
                 onClick={() =>
                   api
-                    .downloadAndInstallUpdate(updateInfo.download_url)
+                    .downloadAndInstallUpdate(updateInfo.download_url, updateInfo.expected_sha256)
                     .then(onStatusMessage)
                     .catch((e) => onStatusMessage(String(e)))
                 }

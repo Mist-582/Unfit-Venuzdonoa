@@ -1,6 +1,8 @@
 //! Real-Time File Shield powered by Windows ReadDirectoryChangesW (`notify`).
 
-use crate::scanner::{scan_single_file, ThreatFinding};
+use crate::exclusions::ExclusionsConfig;
+use crate::scan_cache::CleanScanCache;
+use crate::scanner::{scan_single_file_cached, ThreatFinding};
 use boreal::Scanner as YaraScanner;
 use chrono::Utc;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -73,8 +75,11 @@ impl RealtimeShield {
 
     pub fn start<F>(
         &mut self,
-        db: Arc<RwLock<ThreatDatabase>>,
+        db: Arc<RwLock<Arc<ThreatDatabase>>>,
         yara: Arc<RwLock<Arc<YaraScanner>>>,
+        exclusions: Arc<RwLock<ExclusionsConfig>>,
+        scan_cache: Arc<CleanScanCache>,
+        rules_count: Arc<RwLock<usize>>,
         on_threat: F,
     ) where
         F: Fn(ThreatFinding) + Send + Sync + 'static,
@@ -121,15 +126,19 @@ impl RealtimeShield {
                         if !relevant {
                             continue;
                         }
+                        let excl_snap = exclusions.read().map(|e| e.clone()).unwrap_or_default();
                         for path in event.paths {
-                            if !path.is_file() {
+                            let Ok(meta) = std::fs::metadata(&path) else {
+                                continue;
+                            };
+                            if !meta.is_file() || meta.len() == 0 {
                                 continue;
                             }
                             let norm = path.to_string_lossy().to_ascii_lowercase();
                             if norm.contains("\\unfitvenuzdonoa\\")
                                 || norm.contains("venuzdonoa_canary_")
                                 || norm.ends_with(".tmp")
-                                || crate::exclusions::ExclusionsConfig::load().is_path_excluded(&path)
+                                || excl_snap.is_path_excluded(&path)
                             {
                                 continue;
                             }
@@ -143,19 +152,21 @@ impl RealtimeShield {
                                 last_seen.clear();
                             }
 
-                            let finding = {
-                                let db_guard = db.read().ok();
-                                let yara_guard = yara.read().ok();
-                                match (db_guard, yara_guard) {
-                                    (Some(d), Some(y)) => scan_single_file(
-                                        &path,
-                                        &d,
-                                        &y,
-                                        64 * 1024 * 1024,
-                                        auto_q.load(Ordering::Relaxed),
-                                    ),
-                                    _ => None,
-                                }
+                            let db_snap = db.read().ok().map(|d| Arc::clone(&*d));
+                            let yara_snap = yara.read().ok().map(|y| Arc::clone(&*y));
+                            let r_cnt = rules_count.read().map(|c| *c).unwrap_or(0);
+                            let finding = match (db_snap, yara_snap) {
+                                (Some(d), Some(y)) => scan_single_file_cached(
+                                    &path,
+                                    &d,
+                                    &y,
+                                    &excl_snap,
+                                    Some(&scan_cache),
+                                    r_cnt,
+                                    64 * 1024 * 1024,
+                                    auto_q.load(Ordering::Relaxed),
+                                ),
+                                _ => None,
                             };
 
                             let action = if let Some(ref f) = finding {
@@ -197,6 +208,12 @@ impl RealtimeShield {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+impl Drop for RealtimeShield {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

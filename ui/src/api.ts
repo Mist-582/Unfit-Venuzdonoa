@@ -144,8 +144,11 @@ export const api = {
     invoke<AutoUpdateConfig>("get_auto_update_config"),
   setAutoUpdateConfig: (config: AutoUpdateConfig) =>
     invoke<AutoUpdateConfig>("set_auto_update_config", { config }),
-  downloadAndInstallUpdate: (downloadUrl: string) =>
-    invoke<string>("download_and_install_update", { downloadUrl }),
+  downloadAndInstallUpdate: (downloadUrl: string, expectedSha256?: string | null) =>
+    invoke<string>("download_and_install_update", {
+      downloadUrl,
+      expectedSha256: expectedSha256 || null,
+    }),
 
   listExclusions: () => invoke<ExclusionItem[]>("list_exclusions"),
   addExclusion: (value: string) =>
@@ -156,6 +159,7 @@ export const api = {
   getUsbGuardStatus: () => invoke<UsbGuardStatus>("get_usb_guard_status"),
   setUsbGuardConfig: (config: UsbGuardConfig) =>
     invoke<UsbGuardConfig>("set_usb_guard_config", { config }),
+  cancelUsbScan: () => invoke<void>("cancel_usb_scan"),
   unhideUsbDriveFiles: (root: string) =>
     invoke<number>("unhide_usb_drive_files", { root }),
 

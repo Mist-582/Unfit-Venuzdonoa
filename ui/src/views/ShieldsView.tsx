@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Eye, Loader2, RefreshCw, ShieldAlert, ShieldCheck, Usb } from "lucide-react";
+import { Eye, Loader2, RefreshCw, ShieldAlert, ShieldCheck, Square, Usb } from "lucide-react";
 import { api } from "../api";
 import type {
   RansomwareStatus,
@@ -17,6 +17,7 @@ interface Props {
   onToggleRealtime: (enabled: boolean, autoQ: boolean) => void;
   onToggleRansomware: (enabled: boolean) => void;
   onScanUsb: (root: string) => void;
+  onCancelUsbScan: () => void;
   onStatusMessage: (msg: string) => void;
 }
 
@@ -27,6 +28,7 @@ export const ShieldsView: React.FC<Props> = ({
   onToggleRealtime,
   onToggleRansomware,
   onScanUsb,
+  onCancelUsbScan,
   onStatusMessage,
 }) => {
   const [watchedDirs, setWatchedDirs] = useState<string[]>([]);
@@ -285,6 +287,14 @@ export const ShieldsView: React.FC<Props> = ({
                 <span className="font-extrabold text-sm" style={{ color: "var(--primary)" }}>
                   {(usbLiveProg?.percent ?? 0).toFixed(1)}%
                 </span>
+                <button
+                  onClick={onCancelUsbScan}
+                  className="btn-cta px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1"
+                  style={{ background: "var(--danger)", color: "#fff" }}
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  Остановить
+                </button>
               </div>
             </div>
             <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: "var(--surface)" }}>

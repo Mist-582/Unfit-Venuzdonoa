@@ -24,8 +24,50 @@ pub fn app_data_dir() -> PathBuf {
     PathBuf::from(".unfit-venuzdonoa")
 }
 
+const MAX_HASHES_PER_FEED: usize = 100_000;
 const MAX_DOMAINS_PER_FEED: usize = 80_000;
 const MAX_BLOCKLIST_EXPORT: usize = 5_000;
+
+fn is_critical_safe_domain(d: &str) -> bool {
+    matches!(
+        d,
+        "localhost"
+            | "localhost.localdomain"
+            | "local"
+            | "broadcasthost"
+            | "github.com"
+            | "raw.githubusercontent.com"
+            | "api.github.com"
+            | "microsoft.com"
+            | "windowsupdate.com"
+            | "update.microsoft.com"
+            | "google.com"
+            | "googleapis.com"
+            | "apple.com"
+            | "mozilla.org"
+            | "ubuntu.com"
+            | "cloudflare.com"
+            | "kaspersky.com"
+            | "opentip.kaspersky.com"
+    )
+}
+
+fn is_non_routable_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_documentation()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UrlReputation {
@@ -48,8 +90,12 @@ pub struct DbStats {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedDb {
     last_updated: Option<String>,
+    #[serde(default)]
+    db_generation: u64,
     sha256_sigs: HashMap<String, String>,
     md5_sigs: HashMap<String, String>,
+    #[serde(default)]
+    imphash_sigs: HashMap<String, String>,
     domain_hashes: Vec<u64>,
     sample_bad_domains: Vec<String>,
     bad_ips: Vec<String>,
@@ -60,8 +106,10 @@ struct PersistedDb {
 #[derive(Debug, Clone)]
 pub struct ThreatDatabase {
     pub last_updated: Option<String>,
+    pub db_generation: u64,
     pub sha256_sigs: HashMap<String, String>,
     pub md5_sigs: HashMap<String, String>,
+    pub imphash_sigs: HashMap<String, String>,
     pub domain_hashes: HashSet<u64>,
     pub sample_bad_domains: Vec<String>,
     pub bad_ips: HashSet<String>,
@@ -78,7 +126,7 @@ pub fn db_file_path() -> PathBuf {
 }
 
 pub fn downloaded_yara_dir() -> PathBuf {
-    app_data_dir().join("rules")
+    app_data_dir().join("db").join("yara_feeds")
 }
 
 #[inline]
@@ -135,10 +183,14 @@ impl ThreatDatabase {
         // Known example test-net / placeholder C2 entries replaced on live sync
         bad_ips.insert("198.51.100.66".into());
 
+        let imphash_sigs = HashMap::new();
+
         Self {
             last_updated: None,
+            db_generation: 1,
             sha256_sigs,
             md5_sigs,
+            imphash_sigs,
             domain_hashes,
             sample_bad_domains,
             bad_ips,
@@ -151,8 +203,10 @@ impl ThreatDatabase {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(persisted) = serde_json::from_str::<PersistedDb>(&raw) {
                 db.last_updated = persisted.last_updated;
+                db.db_generation = persisted.db_generation.max(1);
                 db.sha256_sigs.extend(persisted.sha256_sigs);
                 db.md5_sigs.extend(persisted.md5_sigs);
+                db.imphash_sigs.extend(persisted.imphash_sigs);
                 db.domain_hashes.extend(persisted.domain_hashes);
                 for d in persisted.sample_bad_domains {
                     if db.sample_bad_domains.len() < MAX_BLOCKLIST_EXPORT
@@ -174,8 +228,10 @@ impl ThreatDatabase {
         }
         let persisted = PersistedDb {
             last_updated: self.last_updated.clone(),
+            db_generation: self.db_generation,
             sha256_sigs: self.sha256_sigs.clone(),
             md5_sigs: self.md5_sigs.clone(),
+            imphash_sigs: self.imphash_sigs.clone(),
             domain_hashes: self.domain_hashes.iter().copied().collect(),
             sample_bad_domains: self
                 .sample_bad_domains
@@ -213,6 +269,10 @@ impl ThreatDatabase {
         None
     }
 
+    pub fn check_imphash(&self, imphash_lower: &str) -> Option<String> {
+        self.imphash_sigs.get(imphash_lower).cloned()
+    }
+
     pub fn check_domain(&self, domain: &str) -> bool {
         let clean = domain
             .trim()
@@ -236,7 +296,11 @@ impl ThreatDatabase {
     }
 
     pub fn check_ip(&self, ip: &str) -> bool {
-        self.bad_ips.contains(ip.trim())
+        let trimmed = ip.trim();
+        if let Ok(parsed) = trimmed.parse::<IpAddr>() {
+            return self.bad_ips.contains(&parsed.to_string());
+        }
+        self.bad_ips.contains(trimmed)
     }
 
     pub fn check_url(&self, raw_url: &str) -> UrlReputation {
@@ -316,16 +380,22 @@ impl ThreatDatabase {
             };
 
             match res {
-                Ok(body) => {
-                    let added = self.ingest_feed(&feed, &body, &yara_dir, &mut yara_files_saved);
-                    feed_results.push(FeedSyncStatus {
+                Ok(body) => match self.ingest_feed(&feed, &body, &yara_dir, &mut yara_files_saved) {
+                    Ok(added) => feed_results.push(FeedSyncStatus {
                         id: feed.id,
                         name: feed.name,
                         ok: true,
                         entries_added: added,
                         error: None,
-                    });
-                }
+                    }),
+                    Err(err) => feed_results.push(FeedSyncStatus {
+                        id: feed.id,
+                        name: feed.name,
+                        ok: false,
+                        entries_added: 0,
+                        error: Some(err.to_string()),
+                    }),
+                },
                 Err(err) => {
                     feed_results.push(FeedSyncStatus {
                         id: feed.id,
@@ -339,6 +409,7 @@ impl ThreatDatabase {
         }
 
         self.last_updated = Some(Utc::now().to_rfc3339());
+        self.db_generation = self.db_generation.wrapping_add(1).max(1);
         self.save()?;
 
         Ok(FeedUpdateReport {
@@ -357,32 +428,49 @@ impl ThreatDatabase {
         body: &str,
         yara_dir: &PathBuf,
         yara_files_saved: &mut usize,
-    ) -> usize {
+    ) -> Result<usize> {
         match feed.kind {
             FeedKind::Hashes => {
                 let mut count = 0usize;
                 for line in body.lines() {
+                    if count >= MAX_HASHES_PER_FEED {
+                        break;
+                    }
                     let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') {
+                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
                         continue;
                     }
-                    let mut parts = trimmed.splitn(2, ';');
-                    let hash = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-                    let label = parts
-                        .next()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("ThreatIntel.IOC")
-                        .to_string();
-                    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        self.sha256_sigs.insert(hash, label);
+                    let (raw_hash, label) = if let Some((h, lbl)) = trimmed.split_once(';') {
+                        let clean_lbl = lbl.trim();
+                        (
+                            h.split_whitespace().next().unwrap_or(""),
+                            if clean_lbl.is_empty() {
+                                format!("ThreatIntel.{}", feed.id)
+                            } else {
+                                clean_lbl.to_string()
+                            },
+                        )
+                    } else {
+                        (
+                            trimmed.split_whitespace().next().unwrap_or(""),
+                            format!("ThreatIntel.{}", feed.id),
+                        )
+                    };
+                    let hash = raw_hash.trim().to_ascii_lowercase();
+                    if let Some(imp) = hash.strip_prefix("imphash:") {
+                        if imp.len() == 32 && imp.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            self.imphash_sigs.entry(imp.to_string()).or_insert(label);
+                            count += 1;
+                        }
+                    } else if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        self.sha256_sigs.entry(hash).or_insert(label);
                         count += 1;
                     } else if hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        self.md5_sigs.insert(hash, label);
+                        self.md5_sigs.entry(hash).or_insert(label);
                         count += 1;
                     }
                 }
-                count
+                Ok(count)
             }
             FeedKind::Domains => {
                 let mut count = 0usize;
@@ -391,75 +479,121 @@ impl ThreatDatabase {
                         break;
                     }
                     let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                    if trimmed.is_empty()
+                        || trimmed.starts_with('#')
+                        || trimmed.starts_with('!')
+                        || trimmed.starts_with(';')
+                    {
                         continue;
                     }
-                    let candidate = trimmed
-                        .trim_start_matches("||")
-                        .trim_end_matches('^')
-                        .split_whitespace()
+                    let line_no_comment = trimmed
+                        .split('#')
                         .next()
-                        .unwrap_or("");
+                        .unwrap_or("")
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if line_no_comment.is_empty() {
+                        continue;
+                    }
+                    let mut tokens = line_no_comment.split_whitespace();
+                    let first = tokens
+                        .next()
+                        .unwrap_or("")
+                        .trim_start_matches("||")
+                        .trim_end_matches('^');
+                    let candidate = if matches!(first, "0.0.0.0" | "127.0.0.1" | "::1" | "::") {
+                        tokens
+                            .next()
+                            .unwrap_or("")
+                            .trim_start_matches("||")
+                            .trim_end_matches('^')
+                    } else {
+                        first
+                    };
+                    if candidate.is_empty() {
+                        continue;
+                    }
                     if let Ok(ip) = candidate.parse::<IpAddr>() {
-                        self.bad_ips.insert(ip.to_string());
-                        count += 1;
-                    } else if candidate.contains('.') && candidate.len() <= 253 {
-                        let lower = candidate.to_ascii_lowercase();
-                        self.domain_hashes.insert(fnv1a_domain_hash(&lower));
-                        if self.sample_bad_domains.len() < MAX_BLOCKLIST_EXPORT {
-                            self.sample_bad_domains.push(lower);
+                        if !is_non_routable_ip(&ip) {
+                            self.bad_ips.insert(ip.to_string());
+                            count += 1;
                         }
-                        count += 1;
+                    } else if candidate.contains('.')
+                        && candidate.len() <= 253
+                        && candidate
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+                    {
+                        let lower = candidate.trim_end_matches('.').to_ascii_lowercase();
+                        if !lower.is_empty() && !is_critical_safe_domain(&lower) {
+                            self.domain_hashes.insert(fnv1a_domain_hash(&lower));
+                            if self.sample_bad_domains.len() < MAX_BLOCKLIST_EXPORT {
+                                self.sample_bad_domains.push(lower);
+                            }
+                            count += 1;
+                        }
                     }
                 }
-                count
+                Ok(count)
             }
             FeedKind::Urls => {
                 let mut count = 0usize;
                 for line in body.lines() {
                     let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') {
+                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
                         continue;
                     }
                     let host = extract_host(trimmed);
-                    if !host.is_empty() {
+                    if !host.is_empty() && !is_critical_safe_domain(&host) {
                         if let Ok(ip) = host.parse::<IpAddr>() {
-                            self.bad_ips.insert(ip.to_string());
+                            if !is_non_routable_ip(&ip) {
+                                self.bad_ips.insert(ip.to_string());
+                                count += 1;
+                            }
                         } else {
                             self.domain_hashes.insert(fnv1a_domain_hash(&host));
                             if self.sample_bad_domains.len() < MAX_BLOCKLIST_EXPORT {
                                 self.sample_bad_domains.push(host);
                             }
+                            count += 1;
                         }
-                        count += 1;
                     }
                 }
-                count
+                Ok(count)
             }
             FeedKind::Ips => {
                 let mut count = 0usize;
                 for line in body.lines() {
                     let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') {
+                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
                         continue;
                     }
-                    let ip_token = trimmed.split_whitespace().next().unwrap_or("");
+                    let clean = trimmed
+                        .split('#')
+                        .next()
+                        .unwrap_or("")
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    let ip_token = clean.split_whitespace().next().unwrap_or("");
                     if let Ok(ip) = ip_token.parse::<IpAddr>() {
-                        self.bad_ips.insert(ip.to_string());
-                        count += 1;
+                        if !is_non_routable_ip(&ip) {
+                            self.bad_ips.insert(ip.to_string());
+                            count += 1;
+                        }
                     }
                 }
-                count
+                Ok(count)
             }
             FeedKind::Yara => {
                 let file_name = format!("{}.yar", feed.id);
                 let out_path = yara_dir.join(file_name);
-                if fs::write(out_path, body).is_ok() {
-                    *yara_files_saved += 1;
-                    1
-                } else {
-                    0
-                }
+                fs::write(&out_path, body)?;
+                *yara_files_saved += 1;
+                Ok(1)
             }
         }
     }
@@ -471,13 +605,20 @@ async fn fetch_single_feed(client: &reqwest::Client, feed: &FeedDescriptor) -> R
 }
 
 pub fn extract_host(raw: &str) -> String {
-    let s = raw
-        .trim()
-        .strip_prefix("https://")
-        .or_else(|| raw.trim().strip_prefix("http://"))
-        .unwrap_or(raw.trim());
-    let host_port = s.split('/').next().unwrap_or("");
-    let host = host_port.split(':').next().unwrap_or("");
+    let mut s = raw.trim();
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
+        if let Some(rest) = s.strip_prefix(scheme) {
+            s = rest;
+            break;
+        }
+    }
+    let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(inner) = host_port.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
@@ -499,5 +640,55 @@ mod tests {
         assert!(db.check_domain("sub.malware.wicar.org"));
         assert!(!db.check_domain("github.com"));
         assert!(db.check_url("https://malware.wicar.org/drop.exe").is_malicious);
+    }
+
+    #[test]
+    fn test_ingest_hostfile_comments_and_private_ips() {
+        let mut db = ThreatDatabase::with_builtin_signatures();
+        let tmp_yara = std::env::temp_dir().join("unfit_test_yara_unused");
+        let mut yara_saved = 0usize;
+
+        let dom_feed = FeedDescriptor {
+            id: "test_dom".into(),
+            name: "test".into(),
+            kind: FeedKind::Domains,
+            url: "https://example.invalid".into(),
+            source_org: "test".into(),
+        };
+        let added = db.ingest_feed(
+            &dom_feed,
+            "; comment\n! adblock\n0.0.0.0 bad-c2.example\n127.0.0.1 github.com\n0.0.0.0 localhost\n127.0.0.1 evil-phish.org # note\n",
+            &tmp_yara,
+            &mut yara_saved,
+        ).unwrap();
+        assert_eq!(added, 2);
+        assert!(db.check_domain("bad-c2.example"));
+        assert!(db.check_domain("evil-phish.org"));
+        assert!(!db.check_domain("github.com"));
+        assert!(!db.check_domain("localhost"));
+
+        let ip_feed = FeedDescriptor {
+            id: "test_ip".into(),
+            name: "test_ip".into(),
+            kind: FeedKind::Ips,
+            url: "https://example.invalid".into(),
+            source_org: "test".into(),
+        };
+        let ip_added = db.ingest_feed(
+            &ip_feed,
+            "; header\n127.0.0.1\n192.168.1.10\n10.0.0.5\n45.155.205.99\t7 # C2\n",
+            &tmp_yara,
+            &mut yara_saved,
+        ).unwrap();
+        assert_eq!(ip_added, 1);
+        assert!(db.check_ip("45.155.205.99"));
+        assert!(!db.check_ip("192.168.1.10"));
+    }
+
+    #[test]
+    fn test_extract_host_variants() {
+        assert_eq!(extract_host("https://user:pass@evil.com:8443/a?b=1#c"), "evil.com");
+        assert_eq!(extract_host("evil.org?foo=bar"), "evil.org");
+        assert_eq!(extract_host("http://[2001:db8::1]:8080/payload"), "2001:db8::1");
     }
 }

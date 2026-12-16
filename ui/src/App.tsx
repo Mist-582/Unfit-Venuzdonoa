@@ -142,7 +142,9 @@ export default function App() {
       .onUsbScanCompleted((r) => {
         setUsbProgress(null);
         showToast(
-          r.threats_found > 0
+          r.status.includes("Остановлено")
+            ? `Автоскан USB ${r.root} остановлен пользователем (проверено ${r.scanned_files} файлов).`
+            : r.threats_found > 0
             ? `USB ${r.root}: найдено угроз ${r.threats_found}, изолировано ${r.auto_quarantined}, восстановлено скрытых файлов: ${r.unhidden_files}`
             : `USB ${r.root} (${r.label}) проверен (${r.scanned_files} файлов) — угроз не обнаружено.`
         );
@@ -195,6 +197,11 @@ export default function App() {
     paths: string[],
     autoQuarantine: boolean
   ) => {
+    if (scanning) {
+      showToast("Сканирование уже выполняется — остановите текущую проверку перед запуском новой.");
+      setTab("scanner");
+      return;
+    }
     const label =
       mode === "quick"
         ? "Быстрая проверка системы"
@@ -211,13 +218,24 @@ export default function App() {
       const sum = await api.startScan(mode, paths, autoQuarantine);
       setLastSummary(sum);
       showToast(
-        `Проверка завершена: ${sum.scanned_files} файлов, найдено угроз: ${sum.threats.length}`
+        sum.cancelled
+          ? `Сканирование остановлено: проверено ${sum.scanned_files} файлов, найдено угроз: ${sum.threats.length}`
+          : `Проверка завершена: ${sum.scanned_files} файлов, найдено угроз: ${sum.threats.length}`
       );
       refreshOverview();
     } catch (e) {
       showToast(String(e));
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleCancelUsbScan = async () => {
+    try {
+      await api.cancelUsbScan();
+      showToast("Остановка автосканирования USB-носителя...");
+    } catch (e) {
+      showToast(String(e));
     }
   };
 
@@ -539,6 +557,7 @@ export default function App() {
                   scanProgress={scanProgress}
                   usbProgress={usbProgress}
                   onCancelScan={() => api.cancelScan()}
+                  onCancelUsbScan={handleCancelUsbScan}
                   onQuickScan={() => handleStartScan("quick", [], true)}
                   onFullScan={() => handleStartScan("full", [], true)}
                   onToggleRealtime={(next) =>
@@ -578,6 +597,7 @@ export default function App() {
                   onToggleRealtime={handleToggleRealtime}
                   onToggleRansomware={handleToggleRansomware}
                   onScanUsb={(root) => handleStartScan("custom", [root], true)}
+                  onCancelUsbScan={handleCancelUsbScan}
                   onStatusMessage={showToast}
                 />
               )}

@@ -24,16 +24,26 @@ fn build_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
+fn validate_sha256(raw: &str) -> Result<String> {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean.len() != 64 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(anyhow!(
+            "Некорректный SHA-256 (ожидается 64 hex-символа)"
+        ));
+    }
+    Ok(clean)
+}
+
 /// Official Kaspersky OpenTIP API v1 file hash lookup (requires user's OpenTIP API key).
 pub async fn query_kaspersky_opentip(sha256: &str, api_key: &str) -> Result<CloudLookupResult> {
     let key = api_key.trim();
     if key.is_empty() {
         return Err(anyhow!("Kaspersky OpenTIP API key is empty"));
     }
+    let clean_hash = validate_sha256(sha256)?;
     let client = build_client()?;
     let url = format!(
-        "https://opentip.kaspersky.com/api/v1/search/hash?request={}",
-        sha256.trim()
+        "https://opentip.kaspersky.com/api/v1/search/hash?request={clean_hash}"
     );
     let resp = client.get(&url).header("x-api-key", key).send().await?;
     let status = resp.status();
@@ -54,7 +64,7 @@ pub async fn query_kaspersky_opentip(sha256: &str, api_key: &str) -> Result<Clou
 
     Ok(CloudLookupResult {
         provider: "Kaspersky OpenTIP".into(),
-        sha256: sha256.to_string(),
+        sha256: clean_hash,
         verdict: zone,
         detection_name: detection,
         raw_summary: serde_json::to_string_pretty(&body).unwrap_or_default(),
@@ -67,8 +77,9 @@ pub async fn query_virustotal(sha256: &str, api_key: &str) -> Result<CloudLookup
     if key.is_empty() {
         return Err(anyhow!("VirusTotal API key is empty"));
     }
+    let clean_hash = validate_sha256(sha256)?;
     let client = build_client()?;
-    let url = format!("https://www.virustotal.com/api/v3/files/{}", sha256.trim());
+    let url = format!("https://www.virustotal.com/api/v3/files/{clean_hash}");
     let resp = client.get(&url).header("x-apikey", key).send().await?;
     let status = resp.status();
     let body: serde_json::Value = resp.json().await.unwrap_or_default();
@@ -99,7 +110,7 @@ pub async fn query_virustotal(sha256: &str, api_key: &str) -> Result<CloudLookup
 
     Ok(CloudLookupResult {
         provider: "VirusTotal v3".into(),
-        sha256: sha256.to_string(),
+        sha256: clean_hash,
         verdict,
         detection_name: label,
         raw_summary: format!("malicious={malicious}, suspicious={suspicious}"),
@@ -112,11 +123,12 @@ pub async fn query_malwarebazaar(sha256: &str, auth_key: &str) -> Result<CloudLo
     if key.is_empty() {
         return Err(anyhow!("MalwareBazaar Auth-Key is empty"));
     }
+    let clean_hash = validate_sha256(sha256)?;
     let client = build_client()?;
     let resp = client
         .post("https://mb-api.abuse.ch/api/v1/")
         .header("Auth-Key", key)
-        .form(&[("query", "get_info"), ("hash", sha256.trim())])
+        .form(&[("query", "get_info"), ("hash", clean_hash.as_str())])
         .send()
         .await?;
     let status = resp.status();
@@ -142,7 +154,7 @@ pub async fn query_malwarebazaar(sha256: &str, auth_key: &str) -> Result<CloudLo
 
     Ok(CloudLookupResult {
         provider: "abuse.ch MalwareBazaar".into(),
-        sha256: sha256.to_string(),
+        sha256: clean_hash,
         verdict,
         detection_name: sig,
         raw_summary: serde_json::to_string(&body).unwrap_or_default(),

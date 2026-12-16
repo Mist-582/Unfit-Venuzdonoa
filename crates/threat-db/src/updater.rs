@@ -1,6 +1,7 @@
 use crate::app_data_dir;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
 
@@ -58,6 +59,8 @@ pub struct UpdateCheckResult {
     pub update_available: bool,
     pub release_notes: String,
     pub download_url: String,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
     pub is_direct_exe: bool,
     pub source: String,
 }
@@ -69,6 +72,8 @@ struct CustomManifest {
     release_notes: String,
     #[serde(default)]
     download_url: String,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 fn parse_semver_tuple(v: &str) -> (u64, u64, u64) {
@@ -115,6 +120,7 @@ pub async fn check_app_update(
             update_available,
             release_notes: manifest.release_notes,
             download_url: manifest.download_url,
+            expected_sha256: manifest.sha256.filter(|s| !s.trim().is_empty()),
             is_direct_exe,
             source: endpoint,
         });
@@ -128,6 +134,7 @@ pub async fn check_app_update(
             update_available: false,
             release_notes: "Актуальная сборка (релизы на GitHub еще не публиковались).".into(),
             download_url: "https://github.com/Mist-582/Unfit-Venuzdonoa/releases".into(),
+            expected_sha256: None,
             is_direct_exe: false,
             source: GITHUB_RELEASES_API.into(),
         });
@@ -190,16 +197,20 @@ pub async fn check_app_update(
         update_available,
         release_notes: notes,
         download_url,
+        expected_sha256: None,
         is_direct_exe,
         source: GITHUB_RELEASES_API.into(),
     })
 }
 
-/// Download a `.exe` update, verify MZ PE header, and launch a detached swap script.
-pub async fn download_and_apply_windows_update(download_url: &str) -> Result<String> {
+/// Download a `.exe` update, verify MZ PE header & optional SHA-256, and launch a detached swap script.
+pub async fn download_and_apply_windows_update(
+    download_url: &str,
+    expected_sha256: Option<&str>,
+) -> Result<String> {
     let trimmed = download_url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err(anyhow!("Invalid update URL scheme"));
+    if !trimmed.starts_with("https://") {
+        return Err(anyhow!("Только HTTPS разрешен для загрузки обновлений"));
     }
     if !trimmed.to_ascii_lowercase().ends_with(".exe") {
         return Err(anyhow!(
@@ -215,6 +226,14 @@ pub async fn download_and_apply_windows_update(download_url: &str) -> Result<Str
     let bytes = client.get(trimmed).send().await?.error_for_status()?.bytes().await?;
     if bytes.len() < 500_000 || &bytes[0..2] != b"MZ" {
         return Err(anyhow!("Загруженный файл не является корректным Windows PE (.exe)"));
+    }
+    if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        let actual = hex::encode(Sha256::digest(&bytes));
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(anyhow!(
+                "SHA-256 проверка обновления не пройдена (ожидался {expected}, получен {actual})"
+            ));
+        }
     }
 
     #[cfg(windows)]
@@ -234,7 +253,7 @@ pub async fn download_and_apply_windows_update(download_url: &str) -> Result<Str
         let bat_body = format!(
             "@echo off\r\n\
             :waitloop\r\n\
-            tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+            tasklist /FI \"PID eq {pid}\" /FO CSV /NH 2>nul | find \"\\\"{pid}\\\"\" >nul\r\n\
             if not errorlevel 1 (\r\n\
                 timeout /t 1 /nobreak >nul\r\n\
                 goto waitloop\r\n\

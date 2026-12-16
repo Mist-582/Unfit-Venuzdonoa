@@ -503,10 +503,16 @@ fn check_and_fix_exe_assoc(auto_fix: bool, items: &mut Vec<RepairIssue>) {
 
 #[cfg(windows)]
 fn check_and_fix_hosts(auto_fix: bool, items: &mut Vec<RepairIssue>) {
-    let hosts_path = PathBuf::from(r"C:\Windows\System32\drivers\etc\hosts");
-    let Ok(content) = fs::read_to_string(&hosts_path) else {
+    let win_dir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let hosts_path = PathBuf::from(win_dir)
+        .join("System32")
+        .join("drivers")
+        .join("etc")
+        .join("hosts");
+    let Ok(raw_bytes) = fs::read(&hosts_path) else {
         return;
     };
+    let content = String::from_utf8_lossy(&raw_bytes);
     let (cleaned, removed) = sanitize_hijacked_hosts_content(&content);
     if removed.is_empty() {
         return;
@@ -514,12 +520,21 @@ fn check_and_fix_hosts(auto_fix: bool, items: &mut Vec<RepairIssue>) {
 
     let mut fixed = false;
     let mut fix_action = "Обнаружена блокировка сайтов безопасности в hosts".to_string();
-    if auto_fix && fs::write(&hosts_path, cleaned).is_ok() {
-        fixed = true;
-        fix_action = format!(
-            "Очищено вредоносных записей в hosts: {} (Web Shield сохранен)",
-            removed.len()
-        );
+    if auto_fix {
+        if let Ok(meta) = fs::metadata(&hosts_path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(&hosts_path, perms);
+            }
+        }
+        if fs::write(&hosts_path, cleaned).is_ok() {
+            fixed = true;
+            fix_action = format!(
+                "Очищено вредоносных записей в hosts: {} (Web Shield сохранен)",
+                removed.len()
+            );
+        }
     }
     items.push(RepairIssue {
         id: "hosts_security_hijack".into(),

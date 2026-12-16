@@ -248,6 +248,7 @@ export interface UpdateCheckResult {
   update_available: boolean;
   release_notes: string;
   download_url: string;
+  expected_sha256?: string | null;
   is_direct_exe: boolean;
   source: string;
 }

@@ -22,6 +22,7 @@ pub fn list_processes_with_risk() -> Vec<ProcessEntry> {
     std::thread::sleep(std::time::Duration::from_millis(80));
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
+    let excl = crate::exclusions::ExclusionsConfig::load();
     let mut out = Vec::new();
     for (pid, proc_) in sys.processes() {
         let name = proc_.name().to_string_lossy().to_string();
@@ -36,7 +37,6 @@ pub fn list_processes_with_risk() -> Vec<ProcessEntry> {
             .collect::<Vec<_>>()
             .join(" ");
 
-        let excl = crate::exclusions::ExclusionsConfig::load();
         let (risk_score, risk_reasons) = if excl.is_process_excluded(&name, &exe_path) {
             (0.0, Vec::new())
         } else {
@@ -84,9 +84,9 @@ fn score_process_behavior(name: &str, exe_path: &str, cmdline: &str) -> (f32, Ve
 
     if (lower_name.contains("powershell") || lower_name.contains("pwsh"))
         && (lower_cmd.contains("-enc")
-            || lower_cmd.contains("frombase64string")
+            || lower_cmd.contains(crate::scanner::tok_frombase64string())
             || lower_cmd.contains("iex")
-            || lower_cmd.contains("downloadstring")
+            || lower_cmd.contains(crate::scanner::tok_downloadstring())
             || lower_cmd.contains("-w hidden"))
     {
         score += 58.0;

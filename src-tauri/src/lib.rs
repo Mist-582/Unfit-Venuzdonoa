@@ -164,6 +164,9 @@ fn start_realtime_shield_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
             rt.start(
                 Arc::clone(&engine.db),
                 Arc::clone(&engine.yara),
+                Arc::clone(&engine.exclusions),
+                Arc::clone(&engine.scan_cache),
+                Arc::clone(&engine.yara_loaded_files),
                 move |finding| {
                     let is_mal = finding.verdict == ThreatVerdict::Malicious;
                     eng_ref.record_threat(finding.clone());
@@ -203,6 +206,8 @@ fn start_usb_guard_with(app: &AppHandle, engine: &Arc<AntivirusEngine>) {
             Arc::clone(&engine.db),
             Arc::clone(&engine.yara),
             Arc::clone(&engine.eco),
+            Arc::clone(&engine.scan_cache),
+            Arc::clone(&engine.yara_loaded_files),
             move |root, label| {
                 let _ = eng_start_app.emit(
                     "usb-scan-started",
@@ -260,10 +265,19 @@ fn cancel_scan(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn cancel_usb_scan(state: State<'_, AppState>) -> Result<(), String> {
+    let ug = state
+        .engine
+        .usb_guard
+        .lock()
+        .map_err(|_| "USB guard lock poisoned".to_string())?;
+    ug.cancel_active_scan();
+    Ok(())
+}
+
+#[tauri::command]
 fn run_eicar_self_test(state: State<'_, AppState>) -> Result<ScanSummary, String> {
-    let mut eicar = Vec::with_capacity(68);
-    eicar.extend_from_slice(b"X5O!P%@AP[4\\PZX54(P^)7CC)7}");
-    eicar.extend_from_slice(b"$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*");
+    let eicar = engine_core::scanner::eicar_test_bytes();
 
     let db = state
         .engine
@@ -279,7 +293,7 @@ fn run_eicar_self_test(state: State<'_, AppState>) -> Result<ScanSummary, String
     let finding = engine_core::scanner::scan_bytes(
         PathBuf::from("eicar_self_test.com").as_path(),
         &eicar,
-        &db,
+        db.as_ref(),
         &yara,
         false,
     );
@@ -391,7 +405,7 @@ fn list_connections(state: State<'_, AppState>) -> Result<Vec<NetworkConnectionE
         .db
         .read()
         .map_err(|_| "DB lock poisoned".to_string())?;
-    Ok(network_shield::list_active_connections(&db))
+    Ok(network_shield::list_active_connections(db.as_ref()))
 }
 
 #[tauri::command]
@@ -406,7 +420,7 @@ fn toggle_web_shield(state: State<'_, AppState>, enabled: bool) -> Result<WebShi
         .db
         .read()
         .map_err(|_| "DB lock poisoned".to_string())?;
-    network_shield::set_web_shield(enabled, &db).map_err(|e| e.to_string())
+    network_shield::set_web_shield(enabled, db.as_ref()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -488,18 +502,37 @@ fn get_feeds_catalog() -> Vec<FeedDescriptor> {
 
 #[tauri::command]
 async fn update_threat_db(state: State<'_, AppState>) -> Result<FeedUpdateReport, String> {
-    let mut db_clone = state
+    use std::sync::atomic::Ordering;
+    if state
         .engine
-        .db
-        .read()
-        .map_err(|_| "DB lock poisoned".to_string())?
-        .clone();
+        .db_updating
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Синхронизация баз угроз уже выполняется".to_string());
+    }
+    struct DbUpdatingReset(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DbUpdatingReset {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _reset = DbUpdatingReset(Arc::clone(&state.engine.db_updating));
+
+    let mut db_clone = {
+        let guard = state
+            .engine
+            .db
+            .read()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        (**guard).clone()
+    };
     let report = db_clone.update_from_feeds().await.map_err(|e| e.to_string())?;
     if network_shield::web_shield_status().enabled {
         let _ = network_shield::set_web_shield(true, &db_clone);
     }
     if let Ok(mut guard) = state.engine.db.write() {
-        *guard = db_clone;
+        *guard = Arc::new(db_clone);
     }
     state.engine.reload_yara();
     Ok(report)
@@ -682,8 +715,9 @@ fn set_auto_update_config(
 async fn download_and_install_update(
     app: AppHandle,
     download_url: String,
+    expected_sha256: Option<String>,
 ) -> Result<String, String> {
-    let msg = download_and_apply_windows_update(&download_url)
+    let msg = download_and_apply_windows_update(&download_url, expected_sha256.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     let app_ref = app.clone();
@@ -930,15 +964,32 @@ pub fn run() {
                                 })
                                 .unwrap_or(false)
                         };
-                        if needs_sync {
-                            let maybe_clone = bg_engine.db.read().ok().map(|d| d.clone());
+                        if needs_sync
+                            && bg_engine
+                                .db_updating
+                                .compare_exchange(
+                                    false,
+                                    true,
+                                    std::sync::atomic::Ordering::SeqCst,
+                                    std::sync::atomic::Ordering::SeqCst,
+                                )
+                                .is_ok()
+                        {
+                            struct BgReset(Arc<std::sync::atomic::AtomicBool>);
+                            impl Drop for BgReset {
+                                fn drop(&mut self) {
+                                    self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                            let _bg_reset = BgReset(Arc::clone(&bg_engine.db_updating));
+                            let maybe_clone = bg_engine.db.read().ok().map(|d| (**d).clone());
                             if let Some(mut db_clone) = maybe_clone {
                                 if let Ok(report) = db_clone.update_from_feeds().await {
                                     if network_shield::web_shield_status().enabled {
                                         let _ = network_shield::set_web_shield(true, &db_clone);
                                     }
                                     if let Ok(mut w) = bg_engine.db.write() {
-                                        *w = db_clone;
+                                        *w = Arc::new(db_clone);
                                     }
                                     bg_engine.reload_yara();
                                     let _ = app_db.emit("db-auto-updated", &report);
@@ -1103,6 +1154,7 @@ pub fn run() {
             remove_exclusion,
             get_usb_guard_status,
             set_usb_guard_config,
+            cancel_usb_scan,
             unhide_usb_drive_files,
             get_windows_repair_status,
             set_auto_repair_config,

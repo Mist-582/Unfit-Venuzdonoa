@@ -112,9 +112,7 @@ fn run_scan_and_print(
 }
 
 fn run_eicar_test(engine: &AntivirusEngine) -> Result<()> {
-    let mut eicar = Vec::with_capacity(68);
-    eicar.extend_from_slice(b"X5O!P%@AP[4\\PZX54(P^)7CC)7}");
-    eicar.extend_from_slice(b"$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*");
+    let eicar = engine_core::scanner::eicar_test_bytes();
     let db = engine
         .db
         .read()
@@ -126,7 +124,7 @@ fn run_eicar_test(engine: &AntivirusEngine) -> Result<()> {
     let finding = engine_core::scanner::scan_bytes(
         std::path::Path::new("eicar_self_test.com"),
         &eicar,
-        &db,
+        db.as_ref(),
         &yara,
         false,
     )
@@ -318,16 +316,27 @@ async fn run_interactive_menu() -> Result<()> {
                 run_benchmark();
             }
             "7" => {
-                let mut db = threat_db::ThreatDatabase::load_or_init();
+                let mut db_clone = engine
+                    .db
+                    .read()
+                    .map(|d| (**d).clone())
+                    .unwrap_or_else(|_| threat_db::ThreatDatabase::load_or_init());
                 println!("Синхронизация баз угроз...");
-                match db.update_from_feeds().await {
-                    Ok(report) => println!(
-                        "Готово: {} хешей, {} доменов, {} C2 IP, {} YARA",
-                        report.total_hashes,
-                        report.total_domains,
-                        report.total_ips,
-                        report.yara_files_saved
-                    ),
+                match db_clone.update_from_feeds().await {
+                    Ok(report) => {
+                        if let Ok(mut w) = engine.db.write() {
+                            *w = std::sync::Arc::new(db_clone);
+                        }
+                        let loaded_yara = engine.reload_yara();
+                        println!(
+                            "Готово: {} хешей, {} доменов, {} C2 IP, {} YARA (активно модулей: {})",
+                            report.total_hashes,
+                            report.total_domains,
+                            report.total_ips,
+                            report.yara_files_saved,
+                            loaded_yara
+                        );
+                    }
                     Err(e) => println!("Ошибка обновления (проверьте интернет): {e}"),
                 }
             }

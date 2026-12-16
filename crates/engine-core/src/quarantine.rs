@@ -11,9 +11,27 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use threat_db::app_data_dir;
 use uuid::Uuid;
+
+static INDEX_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock_index() -> MutexGuard<'static, ()> {
+    INDEX_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn validate_vault_file_name(vault_file: &str) -> Result<()> {
+    let mut comps = Path::new(vault_file).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) if vault_file.ends_with(".uvq") => Ok(()),
+        _ => Err(anyhow!("Invalid quarantine vault filename: {vault_file}")),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuarantineEntry {
@@ -86,7 +104,10 @@ fn save_index(entries: &[QuarantineEntry]) -> Result<()> {
 
 fn save_index_in(dir: &Path, entries: &[QuarantineEntry]) -> Result<()> {
     fs::create_dir_all(dir)?;
-    fs::write(dir.join("index.json"), serde_json::to_string_pretty(entries)?)?;
+    let idx = dir.join("index.json");
+    let tmp = dir.join("index.json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(entries)?)?;
+    fs::rename(&tmp, &idx)?;
     Ok(())
 }
 
@@ -150,6 +171,7 @@ fn quarantine_file_in(
         vault_file,
     };
 
+    let _guard = lock_index();
     let mut entries = list_quarantine_in(dir).unwrap_or_default();
     entries.insert(0, entry.clone());
     save_index_in(dir, &entries)?;
@@ -162,6 +184,7 @@ pub fn restore_entry(id: &str) -> Result<String> {
 }
 
 fn restore_entry_in(dir: &Path, id: &str) -> Result<String> {
+    let _guard = lock_index();
     let mut entries = list_quarantine_in(dir)?;
     let pos = entries
         .iter()
@@ -169,6 +192,7 @@ fn restore_entry_in(dir: &Path, id: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("Quarantine entry {id} not found"))?;
     let entry = entries.remove(pos);
 
+    validate_vault_file_name(&entry.vault_file)?;
     let vault_path = dir.join(&entry.vault_file);
     let blob = fs::read(&vault_path)?;
     if blob.len() < 16 || &blob[0..4] != b"UVQ1" {
@@ -194,12 +218,14 @@ fn restore_entry_in(dir: &Path, id: &str) -> Result<String> {
 
 /// Permanently overwrite and delete a quarantined `.uvq` entry.
 pub fn delete_entry(id: &str) -> Result<()> {
+    let _guard = lock_index();
     let mut entries = list_quarantine()?;
     let pos = entries
         .iter()
         .position(|e| e.id == id)
         .ok_or_else(|| anyhow!("Quarantine entry {id} not found"))?;
     let entry = entries.remove(pos);
+    validate_vault_file_name(&entry.vault_file)?;
     let vault_path = quarantine_dir().join(&entry.vault_file);
     if vault_path.exists() {
         shred_small_file(&vault_path)?;
@@ -209,12 +235,15 @@ pub fn delete_entry(id: &str) -> Result<()> {
 }
 
 pub fn purge_all() -> Result<usize> {
+    let _guard = lock_index();
     let entries = list_quarantine()?;
     let count = entries.len();
     for e in entries {
-        let p = quarantine_dir().join(&e.vault_file);
-        if p.exists() {
-            let _ = shred_small_file(&p);
+        if validate_vault_file_name(&e.vault_file).is_ok() {
+            let p = quarantine_dir().join(&e.vault_file);
+            if p.exists() {
+                let _ = shred_small_file(&p);
+            }
         }
     }
     save_index(&[])?;

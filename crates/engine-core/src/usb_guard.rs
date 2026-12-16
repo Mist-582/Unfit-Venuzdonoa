@@ -201,6 +201,8 @@ pub fn unhide_usb_worm_files(root: &str) -> Result<usize> {
 pub struct UsbAutoGuard {
     config: Arc<RwLock<UsbGuardConfig>>,
     running: Arc<AtomicBool>,
+    wake_cv: Arc<(std::sync::Mutex<()>, std::sync::Condvar)>,
+    active_cancel: Arc<std::sync::Mutex<Option<Arc<AtomicBool>>>>,
     scanning_drive: Arc<RwLock<Option<String>>>,
     active_progress: Arc<RwLock<Option<UsbScanProgress>>>,
     history: Arc<RwLock<VecDeque<UsbScanRecord>>>,
@@ -218,10 +220,20 @@ impl UsbAutoGuard {
         Self {
             config: Arc::new(RwLock::new(UsbGuardConfig::load())),
             running: Arc::new(AtomicBool::new(false)),
+            wake_cv: Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new())),
+            active_cancel: Arc::new(std::sync::Mutex::new(None)),
             scanning_drive: Arc::new(RwLock::new(None)),
             active_progress: Arc::new(RwLock::new(None)),
             history: Arc::new(RwLock::new(VecDeque::with_capacity(50))),
             handle: None,
+        }
+    }
+
+    pub fn cancel_active_scan(&self) {
+        if let Ok(guard) = self.active_cancel.lock() {
+            if let Some(ref flag) = *guard {
+                flag.store(true, Ordering::SeqCst);
+            }
         }
     }
 
@@ -264,11 +276,14 @@ impl UsbAutoGuard {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start<FStart, FProgress, FDone, FThreat>(
         &mut self,
-        db: Arc<RwLock<ThreatDatabase>>,
+        db: Arc<RwLock<Arc<ThreatDatabase>>>,
         yara: Arc<RwLock<Arc<YaraScanner>>>,
         eco: Arc<RwLock<EcoConfig>>,
+        scan_cache: Arc<crate::scan_cache::CleanScanCache>,
+        rules_count: Arc<RwLock<usize>>,
         on_start: FStart,
         on_progress: FProgress,
         on_done: FDone,
@@ -286,6 +301,8 @@ impl UsbAutoGuard {
 
         let config = Arc::clone(&self.config);
         let running = Arc::clone(&self.running);
+        let wake_cv = Arc::clone(&self.wake_cv);
+        let active_cancel = Arc::clone(&self.active_cancel);
         let scanning_drive = Arc::clone(&self.scanning_drive);
         let active_progress = Arc::clone(&self.active_progress);
         let history = Arc::clone(&self.history);
@@ -305,7 +322,9 @@ impl UsbAutoGuard {
                 let mut prev_mask = initial_mask;
 
                 while running.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(1500));
+                    if let Ok(lock) = wake_cv.0.lock() {
+                        let _ = wake_cv.1.wait_timeout(lock, Duration::from_millis(1500));
+                    }
                     if !running.load(Ordering::Relaxed) {
                         break;
                     }
@@ -362,8 +381,9 @@ impl UsbAutoGuard {
                         }
                         on_start(root.clone(), label.clone());
 
-                        let db_snap = db.read().ok().map(|d| d.clone());
-                        let yara_snap = yara.read().ok().map(|y| Arc::clone(&y));
+                        let db_snap = db.read().ok().map(|d| Arc::clone(&*d));
+                        let yara_snap = yara.read().ok().map(|y| Arc::clone(&*y));
+                        let r_cnt = rules_count.read().map(|c| *c).unwrap_or(0);
                         let eco_snap = eco.read().map(|e| e.clone()).unwrap_or_default();
 
                         let record = if let (Some(db_val), Some(yara_val)) = (db_snap, yara_snap) {
@@ -372,14 +392,20 @@ impl UsbAutoGuard {
                             let label_c = label.clone();
                             let ap_c = Arc::clone(&active_progress);
                             let on_prog_c = Arc::clone(&on_progress);
-                            match scanner::run_scan(
+                            let cancel_flag = Arc::new(AtomicBool::new(false));
+                            if let Ok(mut cg) = active_cancel.lock() {
+                                *cg = Some(Arc::clone(&cancel_flag));
+                            }
+                            let scan_res = scanner::run_scan_with_cache(
                                 ScanMode::Custom,
                                 vec![PathBuf::from(&root)],
                                 &db_val,
                                 &yara_val,
                                 &eco_snap,
+                                Some(&scan_cache),
+                                r_cnt,
                                 auto_q,
-                                Arc::new(AtomicBool::new(false)),
+                                Arc::clone(&cancel_flag),
                                 move |p| {
                                     let usb_p = UsbScanProgress {
                                         root: root_c.clone(),
@@ -397,21 +423,30 @@ impl UsbAutoGuard {
                                     }
                                     on_prog_c(usb_p);
                                 },
-                            ) {
+                            );
+                            if let Ok(mut cg) = active_cancel.lock() {
+                                *cg = None;
+                            }
+                            match scan_res {
                                 Ok(mut summary) => {
-                                    // Explicitly scan root autorun.inf if hidden
+                                    // Explicitly scan root autorun.inf if hidden (unless cancelled)
                                     let autorun_path = Path::new(&root).join("autorun.inf");
-                                    if autorun_path.is_file()
+                                    if !summary.cancelled
+                                        && autorun_path.is_file()
                                         && !summary
                                             .threats
                                             .iter()
                                             .any(|t| t.file_path.eq_ignore_ascii_case(&autorun_path.to_string_lossy()))
                                     {
+                                        let max_autorun = eco_snap
+                                            .skip_files_over_mb
+                                            .saturating_mul(1024 * 1024)
+                                            .clamp(1024 * 1024, 16 * 1024 * 1024);
                                         if let Some(f) = scanner::scan_single_file(
                                             &autorun_path,
                                             &db_val,
                                             &yara_val,
-                                            eco_snap.skip_files_over_mb.saturating_mul(1024 * 1024),
+                                            max_autorun,
                                             auto_q,
                                         ) {
                                             summary.threats.push(f);
@@ -448,7 +483,9 @@ impl UsbAutoGuard {
                                         auto_quarantined: quarantined_cnt,
                                         unhidden_files: unhidden,
                                         duration_ms: summary.duration_ms as u64,
-                                        status: if summary.threats.is_empty() {
+                                        status: if summary.cancelled {
+                                            "Остановлено пользователем".into()
+                                        } else if summary.threats.is_empty() {
                                             "Чисто".into()
                                         } else {
                                             format!("Обезврежено угроз: {}", summary.threats.len())
@@ -499,9 +536,11 @@ impl UsbAutoGuard {
             }
             #[cfg(not(windows))]
             {
-                let _ = (db, yara, eco, on_start, on_progress, on_done, on_threat, config, scanning_drive, active_progress, history);
+                let _ = (db, yara, eco, scan_cache, rules_count, active_cancel, on_start, on_progress, on_done, on_threat, config, scanning_drive, active_progress, history);
                 while running.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(1000));
+                    if let Ok(lock) = wake_cv.0.lock() {
+                        let _ = wake_cv.1.wait_timeout(lock, Duration::from_millis(1000));
+                    }
                 }
             }
         });
@@ -510,7 +549,9 @@ impl UsbAutoGuard {
     }
 
     pub fn stop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
+        self.cancel_active_scan();
+        self.running.store(false, Ordering::SeqCst);
+        self.wake_cv.1.notify_all();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }

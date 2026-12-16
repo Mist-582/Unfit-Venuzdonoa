@@ -124,8 +124,8 @@ pub fn analyze_lnk_shortcut(path: &Path, data: &[u8]) -> Option<(String, Vec<Str
         && (text.contains("-enc")
             || text.contains("-w hidden")
             || text.contains("frombase64")
-            || text.contains("downloadstring")
-            || text.contains("invoke-expression")
+            || text.contains(crate::scanner::tok_downloadstring())
+            || text.contains(crate::scanner::tok_invoke_expression())
             || text.contains("iex "))
     {
         reasons.push("LNK shortcut triggers hidden/encoded PowerShell payload".into());
@@ -172,6 +172,18 @@ fn is_suspicious_sideload_dir(path: &Path) -> bool {
         || full_low.contains("\\users\\public\\")
 }
 
+fn is_probably_utf8_text(data: &[u8]) -> bool {
+    let sample = &data[..data.len().min(4096)];
+    if sample.is_empty() || sample.contains(&0) {
+        return false;
+    }
+    let printable = sample
+        .iter()
+        .filter(|&&b| b.is_ascii_graphic() || matches!(b, b' ' | b'\t' | b'\r' | b'\n') || b >= 0x80)
+        .count();
+    printable * 100 >= sample.len() * 92
+}
+
 /// Detect DLL Side-Loading & encrypted companion `.wl` bundles on disk.
 pub fn detect_disk_sideloading_bundle(path: &Path, data: &[u8]) -> Option<(String, Vec<String>)> {
     let file_name_low = path.file_name()?.to_str()?.to_ascii_lowercase();
@@ -185,7 +197,10 @@ pub fn detect_disk_sideloading_bundle(path: &Path, data: &[u8]) -> Option<(Strin
     let full_low = path.to_string_lossy().to_ascii_lowercase();
 
     // Case 1: Scanning a companion encrypted `.wl` file directly (e.g. KWDJUpdate.wl)
-    if ext_low == "wl" && (256..=16 * 1024 * 1024).contains(&data.len()) {
+    if ext_low == "wl"
+        && (256..=16 * 1024 * 1024).contains(&data.len())
+        && !is_probably_utf8_text(data)
+    {
         let ent = fast_shannon_entropy(data);
         if ent >= 7.0 {
             let sibling_exe = has_case_insensitive_sibling(parent, &format!("{stem_low}.exe"));
@@ -450,6 +465,141 @@ pub fn extract_zip_entries_in_memory(data: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Inspect PDF documents for auto-executing JavaScript, Launch actions, or embedded Flash/XFA exploits.
+pub fn analyze_pdf_threat(path: &Path, data: &[u8]) -> Option<(String, Vec<String>)> {
+    let is_pdf_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false);
+    if !is_pdf_ext && !data.starts_with(b"%PDF-") {
+        return None;
+    }
+    if data.len() > 32 * 1024 * 1024 {
+        return None;
+    }
+
+    let sample_len = data.len().min(2 * 1024 * 1024);
+    let text = String::from_utf8_lossy(&data[..sample_len]).to_ascii_lowercase();
+    let has_js = text.contains("/javascript") || text.contains("/js ") || text.contains("/js(") || text.contains("/js<");
+    let has_auto = text.contains("/openaction") || text.contains("/aa ") || text.contains("/aa<");
+    let has_launch = text.contains("/launch");
+    let has_shell = text.contains("cmd.exe") || text.contains("powershell") || text.contains("/win") && has_launch;
+
+    if has_launch && (has_shell || has_auto || text.contains("/f ") || text.contains("/f(")) {
+        return Some((
+            "Exploit.PDF.LaunchAction".into(),
+            vec![
+                "PDF document declares dangerous /Launch action capable of executing external binaries".into(),
+            ],
+        ));
+    }
+    if has_js && has_auto {
+        return Some((
+            "Trojan.PDF.AutoExecJavaScript".into(),
+            vec![
+                "PDF document combines embedded /JavaScript with automatic /OpenAction or /AA trigger".into(),
+            ],
+        ));
+    }
+    None
+}
+
+/// Inspect OLE2 binary documents and OOXML packages for weaponized VBA macros or Follina external templates.
+pub fn analyze_office_threat(path: &Path, data: &[u8]) -> Option<(String, Vec<String>)> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // 1. Legacy OLE2 binary format (.doc, .xls, .ppt)
+    if data.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
+        let sample_len = data.len().min(4 * 1024 * 1024);
+        let text = String::from_utf8_lossy(&data[..sample_len]).to_ascii_lowercase();
+        let has_vba = text.contains("_vba_project") || text.contains("vba_project");
+        if has_vba {
+            let has_auto = ["autoopen", "auto_open", "document_open", "workbook_open", "autoexec"]
+                .iter()
+                .any(|k| text.contains(k));
+            let has_exec = [
+                "wscript.shell",
+                "createobject",
+                "powershell",
+                "urldownloadtofile",
+                "msxml2.xmlhttp",
+                "shell(",
+            ]
+            .iter()
+            .any(|k| text.contains(k));
+            if has_auto && has_exec {
+                return Some((
+                    "Trojan.Macro.OLE2.AutoExec".into(),
+                    vec![
+                        "OLE2 document contains VBA macro with AutoOpen trigger and shell/download execution APIs".into(),
+                    ],
+                ));
+            }
+        }
+        return None;
+    }
+
+    // 2. OOXML ZIP container (.docx, .docm, .xlsx, .xlsm, .pptx, .pptm)
+    let is_office_zip = matches!(
+        ext.as_str(),
+        "docx" | "docm" | "dotx" | "dotm" | "xlsx" | "xlsm" | "pptx" | "pptm"
+    );
+    if is_office_zip && data.starts_with(b"PK\x03\x04") && data.len() <= MAX_ZIP_BYTES {
+        let entries = extract_zip_entries_in_memory(data);
+        for (name, content) in &entries {
+            let nlow = name.replace('\\', "/").to_ascii_lowercase();
+            if nlow.ends_with(".rels") {
+                let text = String::from_utf8_lossy(content).to_ascii_lowercase();
+                if text.contains("targetmode=\"external\"") {
+                    if text.contains("ms-msdt:") || text.contains("mhtml:") || text.contains("search-ms:") {
+                        return Some((
+                            "Exploit.Office.Follina_ExternalProtocol".into(),
+                            vec![format!(
+                                "Office relationship file '{name}' references dangerous external URI protocol (ms-msdt / mhtml)"
+                            )],
+                        ));
+                    }
+                    if text.contains("attachedtemplate")
+                        && (text.contains("http://") || text.contains("https://") || text.contains(".dotm"))
+                    {
+                        return Some((
+                            "Trojan.Office.RemoteTemplateInjection".into(),
+                            vec![format!(
+                                "Office relationship '{name}' loads remote external template (.dotm / HTTP)"
+                            )],
+                        ));
+                    }
+                }
+            }
+            if nlow.ends_with("vbaproject.bin") {
+                let is_macro_disabled_ext = matches!(ext.as_str(), "docx" | "xlsx" | "pptx");
+                let text = String::from_utf8_lossy(content).to_ascii_lowercase();
+                let has_auto = ["autoopen", "document_open", "workbook_open"]
+                    .iter()
+                    .any(|k| text.contains(k));
+                let has_exec = ["wscript.shell", "powershell", "createobject", "urldownloadtofile"]
+                    .iter()
+                    .any(|k| text.contains(k));
+                if is_macro_disabled_ext || (has_auto && has_exec) {
+                    return Some((
+                        "Trojan.Macro.OOXML.Weaponized".into(),
+                        vec![format!(
+                            "OOXML package contains weaponized macro stream '{name}'"
+                        )],
+                    ));
+                }
+            }
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,5 +770,24 @@ mod tests {
             false,
         )
         .is_none());
+    }
+
+    #[test]
+    fn test_pdf_office_and_benign_wl_detection() {
+        let malicious_pdf = b"%PDF-1.7\n1 0 obj << /OpenAction 2 0 R >>\n2 0 obj << /S /JavaScript /JS (app.alert('pwn')) >>";
+        let pdf_hit = analyze_pdf_threat(Path::new("C:\\Temp\\invoice.pdf"), malicious_pdf);
+        assert!(pdf_hit.is_some());
+
+        let clean_pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >>";
+        assert!(analyze_pdf_threat(Path::new("C:\\Docs\\lecture.pdf"), clean_pdf).is_none());
+
+        let rels_xml = br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="ms-msdt:/id PCWDiagnostic /skip force" TargetMode="External"/></Relationships>"#;
+        let docx_bytes = build_synthetic_zip(&[("word/_rels/document.xml.rels", rels_xml)]);
+        let docx_hit = analyze_office_threat(Path::new("C:\\Temp\\homework.docx"), &docx_bytes);
+        assert!(docx_hit.is_some());
+        assert_eq!(docx_hit.unwrap().0, "Exploit.Office.Follina_ExternalProtocol");
+
+        let wolfram_src = b"BeginPackage[\"Calculus`\"]\nf[x_] := Integrate[Sin[x]^2, x]\nEndPackage[]\n".repeat(10);
+        assert!(detect_disk_sideloading_bundle(Path::new("C:\\Temp\\math_script.wl"), &wolfram_src).is_none());
     }
 }

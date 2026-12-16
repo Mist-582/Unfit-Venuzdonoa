@@ -138,8 +138,12 @@ impl ExclusionsConfig {
     pub fn load() -> Self {
         let p = exclusions_file_path();
         if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(cfg) = serde_json::from_str::<ExclusionsConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<ExclusionsConfig>(&raw) {
                 let key = crate::self_defense::load_or_create_tamper_key();
+                if key.is_empty() && crate::self_defense::is_tamper_key_admin_locked() {
+                    cfg.tamper_detected = false;
+                    return cfg;
+                }
                 return verify_loaded_config_with_key(cfg, &key);
             }
         }
@@ -152,6 +156,11 @@ impl ExclusionsConfig {
             fs::create_dir_all(parent)?;
         }
         let key = crate::self_defense::load_or_create_tamper_key();
+        if key.is_empty() {
+            return Err(anyhow::anyhow!(
+                "Требуются права администратора для изменения защищённых исключений"
+            ));
+        }
         self.hmac_sha256 = Some(compute_entries_hmac_with_key(&self.user_entries, &key));
         self.tamper_detected = false;
         fs::write(&p, serde_json::to_string_pretty(self)?)?;

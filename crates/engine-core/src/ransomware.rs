@@ -189,8 +189,18 @@ impl RansomwareShield {
                         for p in ev.paths {
                             let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
                             if CANARY_NAMES.iter().any(|&c| c.eq_ignore_ascii_case(fname)) {
-                                // Check if content was actually changed or removed
-                                let tampered = match fs::read(&p) {
+                                // Check if content was actually changed or removed; retry briefly on transient OS/AV lock
+                                let read_res = match fs::read(&p) {
+                                    Err(e)
+                                        if e.kind() == std::io::ErrorKind::PermissionDenied
+                                            || e.raw_os_error() == Some(32) =>
+                                    {
+                                        std::thread::sleep(Duration::from_millis(25));
+                                        fs::read(&p)
+                                    }
+                                    other => other,
+                                };
+                                let tampered = match read_res {
                                     Ok(bytes) => bytes != CANARY_CONTENT,
                                     Err(_) => true,
                                 };
@@ -239,6 +249,12 @@ impl RansomwareShield {
             let paths: Vec<PathBuf> = guard.drain(..).collect();
             remove_canaries(&paths);
         }
+    }
+}
+
+impl Drop for RansomwareShield {
+    fn drop(&mut self) {
+        self.disable();
     }
 }
 

@@ -65,7 +65,10 @@ export const AboutView: React.FC<Props> = ({ overview, onStatusMessage }) => {
     }
     setInstalling(true);
     try {
-      const msg = await api.downloadAndInstallUpdate(updateInfo.download_url);
+      const msg = await api.downloadAndInstallUpdate(
+        updateInfo.download_url,
+        updateInfo.expected_sha256
+      );
       onStatusMessage(msg);
     } catch (e) {
       onStatusMessage(String(e));

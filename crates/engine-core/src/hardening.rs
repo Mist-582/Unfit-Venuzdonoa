@@ -376,21 +376,7 @@ pub fn get_system_health() -> SystemHealth {
 }
 
 fn check_is_admin() -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        Command::new("net")
-            .arg("session")
-            .creation_flags(0x0800_0000)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    crate::trust::is_process_elevated()
 }
 
 #[cfg(windows)]
@@ -814,15 +800,47 @@ $owner.Dispose()"#
     }
 }
 
+#[cfg(windows)]
+fn shell_open_uri(uri: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(uri)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            core::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            core::ptr::null(),
+            core::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if res <= 32 {
+        return Err(anyhow!("ShellExecuteW failed with code {res}"));
+    }
+    Ok(())
+}
+
 pub fn open_windows_security_settings() -> Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", "windowsdefender://threatsettings"])
-            .creation_flags(0x0800_0000)
-            .spawn()?;
-        Ok(())
+        shell_open_uri("windowsdefender://threatsettings")
     }
     #[cfg(not(windows))]
     {
@@ -837,12 +855,7 @@ pub fn open_external_url(url: &str) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .creation_flags(0x0800_0000)
-            .spawn()?;
-        return Ok(());
+        shell_open_uri(trimmed)
     }
     #[cfg(not(windows))]
     {
