@@ -14,7 +14,7 @@ rule USB_Autorun_Worm_Dropper
         $lnk3 = "wscript.shell" nocase ascii wide
         $lnk4 = "createobject(\"scripting.filesystemobject\")" nocase ascii wide
     condition:
-        ($auto and ($open or $open2) and ($act or $lnk2)) or ($lnk1 and ($lnk2 or $lnk3 or $lnk4))
+        filesize < 512KB and (($auto and ($open or $open2) and ($act or $lnk2)) or ($lnk1 and ($lnk2 or $lnk3 or $lnk4)))
 }
 
 rule CryptoMiner_XMRig_Stratum
@@ -104,5 +104,5 @@ rule Webshell_And_Reverse_Shell
         $ps2 = "GetStream()" nocase ascii wide
         $ps3 = "Invoke-Expression" nocase ascii wide
     condition:
-        ($php1 and ($php2 or $php3 or $php4)) or ($ps1 and $ps2 and $ps3)
+        filesize < 512KB and (($php1 and ($php2 or $php3 or $php4)) or ($ps1 and $ps2 and $ps3))
 }

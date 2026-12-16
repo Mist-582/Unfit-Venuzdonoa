@@ -220,10 +220,7 @@ pub fn harden_protected_paths_acl() -> bool {
     let data = app_data_dir();
     let _ = fs::create_dir_all(&data);
     let mut ok_any = false;
-    for p in [
-        data.join("exclusions.json"),
-        data.join("quarantine"),
-    ] {
+    for p in [data.join("exclusions.json")] {
         if p.exists() && harden_single_path_readonly_for_users(&p) {
             ok_any = true;
         }

@@ -67,7 +67,7 @@ pub fn list_processes_with_risk() -> Vec<ProcessEntry> {
     out
 }
 
-fn score_process_behavior(name: &str, exe_path: &str, cmdline: &str) -> (f32, Vec<String>) {
+pub fn score_process_behavior(name: &str, exe_path: &str, cmdline: &str) -> (f32, Vec<String>) {
     let mut score = 0.0f32;
     let mut reasons = Vec::new();
     let lower_name = name.to_ascii_lowercase();

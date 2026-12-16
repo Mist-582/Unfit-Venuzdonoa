@@ -620,6 +620,38 @@ fn scan_bytes_with_depth(
         return None;
     }
 
+    // Legitimate unsigned POSIX runtime / Python C-extension DLLs (e.g. msys-2.0.dll, win32process.pyd)
+    // legitimately import VirtualAllocEx/WriteProcessMemory/CreateRemoteThread; require corroboration
+    // before flagging Process_Injection_APIs alone.
+    let path_low = path.to_string_lossy().to_ascii_lowercase();
+    let in_staging = path_low.contains("\\temp\\")
+        || path_low.contains("\\downloads\\")
+        || path_low.contains("\\users\\public\\")
+        || path_low.contains("\\appdata\\roaming\\");
+    let injection_corroborated = ai.verdict == ThreatVerdict::Malicious
+        || ai.entropy > 7.0
+        || ai.xor_obfuscation.is_some()
+        || pe_rep
+            .as_ref()
+            .map(|r| r.ep_in_writable_section || r.ep_outside_code_section)
+            .unwrap_or(false)
+        || in_staging;
+
+    if hash_hit.is_none() && imphash_hit.is_none() && only_generic_yara {
+        if let Some(ref rep) = pe_rep {
+            if rep.is_dll
+                && (rep.has_pyinit_export || rep.export_count >= 100)
+                && ai.entropy < 6.8
+                && ai.xor_obfuscation.is_none()
+                && !rep.ep_in_writable_section
+                && !rep.ep_outside_code_section
+                && !in_staging
+            {
+                return None;
+            }
+        }
+    }
+
     let (verdict, engine, threat_name, mut reasons) = if let Some(sig_name) = hash_hit {
         let mut r = ai.reasons;
         r.insert(0, format!("Exact cryptographic hash match: {sig_name}"));
@@ -634,8 +666,13 @@ fn scan_bytes_with_depth(
     } else if !yara_matches.is_empty() {
         let mut r = ai.reasons;
         r.insert(0, format!("YARA rule match: {}", yara_matches.join(", ")));
+        let yara_verdict = if only_generic_yara && !injection_corroborated {
+            ThreatVerdict::Suspicious
+        } else {
+            ThreatVerdict::Malicious
+        };
         (
-            ThreatVerdict::Malicious,
+            yara_verdict,
             "YARA-Boreal Engine",
             yara_matches[0].clone(),
             r,

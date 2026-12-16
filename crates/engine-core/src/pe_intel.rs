@@ -6,6 +6,9 @@ use md5::{Digest, Md5};
 #[derive(Debug, Clone)]
 pub struct PeDeepReport {
     pub imphash: Option<String>,
+    pub is_dll: bool,
+    pub export_count: usize,
+    pub has_pyinit_export: bool,
     pub has_tls_callbacks: bool,
     pub ep_in_writable_section: bool,
     pub ep_outside_code_section: bool,
@@ -100,6 +103,12 @@ pub fn inspect_pe_deep(bytes: &[u8]) -> Option<PeDeepReport> {
 
     Some(PeDeepReport {
         imphash,
+        is_dll: pe.is_lib,
+        export_count: pe.exports.len(),
+        has_pyinit_export: pe
+            .exports
+            .iter()
+            .any(|e| e.name.map(|n| n.starts_with("PyInit_")).unwrap_or(false)),
         has_tls_callbacks,
         ep_in_writable_section,
         ep_outside_code_section,

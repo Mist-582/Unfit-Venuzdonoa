@@ -14,7 +14,7 @@ rule Suspicious_PowerShell_Downloader
         $amsi = "AmsiUtils" nocase
         $bypass = "-ExecutionPolicy Bypass" nocase
     condition:
-        $amsi or ($ps and ($enc1 or $enc2) and ($dl1 or $dl2 or $dl3 or $bypass))
+        filesize < 512KB and (($amsi and ($ps or $enc1 or $enc2 or $dl3 or $bypass)) or ($ps and ($enc1 or $enc2) and ($dl1 or $dl2 or $dl3 or $bypass)))
 }
 
 rule Suspicious_HTA_VBS_Dropper
@@ -29,5 +29,5 @@ rule Suspicious_HTA_VBS_Dropper
         $xml = "MSXML2.XMLHTTP" nocase
         $run = ".Run(" nocase
     condition:
-        $ws and ($adodb or $xml) and $run
+        filesize < 512KB and $ws and ($adodb or $xml) and $run
 }

@@ -66,6 +66,12 @@ impl RealtimeShield {
             .unwrap_or_default()
     }
 
+    pub fn set_watched_dirs(&self, dirs: Vec<PathBuf>) {
+        if let Ok(mut guard) = self.watched_paths.write() {
+            *guard = dirs;
+        }
+    }
+
     pub fn recent_events(&self) -> Vec<RealtimeEvent> {
         self.events
             .read()

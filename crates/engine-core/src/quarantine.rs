@@ -50,6 +50,23 @@ pub fn quarantine_dir() -> PathBuf {
     app_data_dir().join("quarantine")
 }
 
+pub fn fallback_quarantine_dir() -> PathBuf {
+    app_data_dir().join("quarantine_vault")
+}
+
+fn quarantine_dirs() -> [PathBuf; 2] {
+    [quarantine_dir(), fallback_quarantine_dir()]
+}
+
+fn is_permission_denied(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .map(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+            .unwrap_or(false)
+    })
+}
+
 fn machine_vault_salt() -> String {
     let mut parts = String::new();
     #[cfg(windows)]
@@ -85,7 +102,13 @@ fn derive_vault_key() -> [u8; 32] {
 }
 
 pub fn list_quarantine() -> Result<Vec<QuarantineEntry>> {
-    list_quarantine_in(&quarantine_dir())
+    let mut combined = Vec::new();
+    for dir in quarantine_dirs() {
+        if let Ok(mut entries) = list_quarantine_in(&dir) {
+            combined.append(&mut entries);
+        }
+    }
+    Ok(combined)
 }
 
 fn list_quarantine_in(dir: &Path) -> Result<Vec<QuarantineEntry>> {
@@ -96,10 +119,6 @@ fn list_quarantine_in(dir: &Path) -> Result<Vec<QuarantineEntry>> {
     let raw = fs::read_to_string(idx)?;
     let entries: Vec<QuarantineEntry> = serde_json::from_str(&raw).unwrap_or_default();
     Ok(entries)
-}
-
-fn save_index(entries: &[QuarantineEntry]) -> Result<()> {
-    save_index_in(&quarantine_dir(), entries)
 }
 
 fn save_index_in(dir: &Path, entries: &[QuarantineEntry]) -> Result<()> {
@@ -117,7 +136,13 @@ pub fn quarantine_file(
     threat_name: &str,
     ai_score: f32,
 ) -> Result<QuarantineEntry> {
-    quarantine_file_in(&quarantine_dir(), path, threat_name, ai_score)
+    match quarantine_file_in(&quarantine_dir(), path, threat_name, ai_score) {
+        Ok(entry) => Ok(entry),
+        Err(err) if is_permission_denied(&err) => {
+            quarantine_file_in(&fallback_quarantine_dir(), path, threat_name, ai_score)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn quarantine_file_in(
@@ -180,9 +205,19 @@ fn quarantine_file_in(
 
 /// Decrypt a `.uvq` file back to its original path (or custom path if parent missing).
 pub fn restore_entry(id: &str) -> Result<String> {
-    restore_entry_in(&quarantine_dir(), id)
+    let _guard = lock_index();
+    for dir in quarantine_dirs() {
+        let Ok(mut entries) = list_quarantine_in(&dir) else {
+            continue;
+        };
+        if let Some(pos) = entries.iter().position(|e| e.id == id) {
+            return restore_entry_in_dir_unlocked(&dir, &mut entries, pos);
+        }
+    }
+    Err(anyhow!("Quarantine entry {id} not found"))
 }
 
+#[cfg(test)]
 fn restore_entry_in(dir: &Path, id: &str) -> Result<String> {
     let _guard = lock_index();
     let mut entries = list_quarantine_in(dir)?;
@@ -190,6 +225,14 @@ fn restore_entry_in(dir: &Path, id: &str) -> Result<String> {
         .iter()
         .position(|e| e.id == id)
         .ok_or_else(|| anyhow!("Quarantine entry {id} not found"))?;
+    restore_entry_in_dir_unlocked(dir, &mut entries, pos)
+}
+
+fn restore_entry_in_dir_unlocked(
+    dir: &Path,
+    entries: &mut Vec<QuarantineEntry>,
+    pos: usize,
+) -> Result<String> {
     let entry = entries.remove(pos);
 
     validate_vault_file_name(&entry.vault_file)?;
@@ -212,41 +255,62 @@ fn restore_entry_in(dir: &Path, id: &str) -> Result<String> {
     }
     fs::write(&orig, plaintext)?;
     let _ = fs::remove_file(&vault_path);
-    save_index_in(dir, &entries)?;
+    save_index_in(dir, entries)?;
     Ok(entry.original_path)
 }
 
 /// Permanently overwrite and delete a quarantined `.uvq` entry.
 pub fn delete_entry(id: &str) -> Result<()> {
     let _guard = lock_index();
-    let mut entries = list_quarantine()?;
-    let pos = entries
-        .iter()
-        .position(|e| e.id == id)
-        .ok_or_else(|| anyhow!("Quarantine entry {id} not found"))?;
-    let entry = entries.remove(pos);
-    validate_vault_file_name(&entry.vault_file)?;
-    let vault_path = quarantine_dir().join(&entry.vault_file);
-    if vault_path.exists() {
-        shred_small_file(&vault_path)?;
+    for dir in quarantine_dirs() {
+        let Ok(mut entries) = list_quarantine_in(&dir) else {
+            continue;
+        };
+        if let Some(pos) = entries.iter().position(|e| e.id == id) {
+            let entry = entries.remove(pos);
+            validate_vault_file_name(&entry.vault_file)?;
+            let vault_path = dir.join(&entry.vault_file);
+            if vault_path.exists() {
+                shred_small_file(&vault_path)?;
+            }
+            save_index_in(&dir, &entries)?;
+            return Ok(());
+        }
     }
-    save_index(&entries)?;
-    Ok(())
+    Err(anyhow!("Quarantine entry {id} not found"))
 }
 
 pub fn purge_all() -> Result<usize> {
     let _guard = lock_index();
-    let entries = list_quarantine()?;
-    let count = entries.len();
-    for e in entries {
-        if validate_vault_file_name(&e.vault_file).is_ok() {
-            let p = quarantine_dir().join(&e.vault_file);
-            if p.exists() {
-                let _ = shred_small_file(&p);
+    let mut count = 0;
+    for dir in quarantine_dirs() {
+        let Ok(entries) = list_quarantine_in(&dir) else {
+            continue;
+        };
+        if entries.is_empty() {
+            continue;
+        }
+        let mut remaining = Vec::new();
+        for e in entries {
+            let mut removed = false;
+            if validate_vault_file_name(&e.vault_file).is_ok() {
+                let p = dir.join(&e.vault_file);
+                if p.exists() {
+                    if shred_small_file(&p).is_ok() {
+                        removed = true;
+                    }
+                } else {
+                    removed = true;
+                }
+            }
+            if removed {
+                count += 1;
+            } else {
+                remaining.push(e);
             }
         }
+        let _ = save_index_in(&dir, &remaining);
     }
-    save_index(&[])?;
     Ok(count)
 }
 

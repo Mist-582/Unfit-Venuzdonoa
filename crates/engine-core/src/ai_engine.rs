@@ -455,6 +455,21 @@ pub fn analyze_with_ai(path: &Path, data: &[u8]) -> AiAnalysisReport {
     let prob = 1.0 / (1.0 + (-raw_logit).exp());
     let mut ai_score = (prob * 100.0).clamp(0.0, 99.9);
 
+    if features[3] > 0.0 {
+        if xor_hit
+            .as_deref()
+            .map(|s| s.contains("DOS/PE") || s.contains("PowerShell"))
+            .unwrap_or(false)
+        {
+            ai_score = ai_score.max(82.0);
+        } else {
+            ai_score = ai_score.max(60.0);
+        }
+    }
+    if features[4] > 0.0 {
+        ai_score = ai_score.max(84.0);
+    }
+
     // Calibration guard: normal unsigned scripts/files with zero suspicious indicators stay low-risk
     if reasons.is_empty() && features[3] == 0.0 && features[4] == 0.0 && features[12] == 0.0 {
         ai_score = ai_score.min(18.0);
