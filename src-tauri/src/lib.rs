@@ -30,7 +30,8 @@ use threat_db::cloud::{
 };
 use threat_db::feeds::{default_verified_feeds, FeedDescriptor, FeedUpdateReport};
 use threat_db::updater::{
-    check_app_update, download_and_apply_windows_update, AutoUpdateConfig, UpdateCheckResult,
+    check_app_update, cleanup_stale_update_artifacts, download_and_apply_windows_update,
+    AutoUpdateConfig, UpdateCheckResult,
 };
 use threat_db::{DbStats, UrlReputation};
 
@@ -714,16 +715,28 @@ fn set_auto_update_config(
 #[tauri::command]
 async fn download_and_install_update(
     app: AppHandle,
+    state: State<'_, AppState>,
     download_url: String,
     expected_sha256: Option<String>,
 ) -> Result<String, String> {
     let msg = download_and_apply_windows_update(&download_url, expected_sha256.as_deref())
         .await
         .map_err(|e| e.to_string())?;
+    if let Ok(mut rt) = state.engine.realtime.lock() {
+        rt.stop();
+    }
+    if let Ok(mut rw) = state.engine.ransomware.lock() {
+        rw.disable();
+    }
+    if let Ok(mut ug) = state.engine.usb_guard.lock() {
+        ug.stop();
+    }
     let app_ref = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         app_ref.exit(0);
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        std::process::exit(0);
     });
     Ok(msg)
 }
@@ -895,6 +908,9 @@ pub fn run() {
                 let sd = bg_rt_engine.self_defense.status(true);
                 let _ = app.emit("tamper-alert", &sd);
             }
+
+            // Clean up stale artifacts left over from previous self-updates
+            cleanup_stale_update_artifacts();
 
             // Auto-create/refresh Desktop shortcut so the user can reopen Unfit Venuzdonoa easily
             std::thread::spawn(|| {

@@ -62,6 +62,7 @@ export const SettingsView: React.FC<Props> = ({
   const [syncReport, setSyncReport] = useState<FeedUpdateReport | null>(null);
   const [customServer, setCustomServer] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [kasperskyKey, setKasperskyKey] = useState("");
   const [vtKey, setVtKey] = useState("");
   const [mbKey, setMbKey] = useState("");
@@ -514,16 +515,21 @@ export const SettingsView: React.FC<Props> = ({
             </button>
             {updateInfo?.update_available && updateInfo.is_direct_exe && (
               <button
-                onClick={() =>
+                disabled={installingUpdate}
+                onClick={() => {
+                  setInstallingUpdate(true);
                   api
                     .downloadAndInstallUpdate(updateInfo.download_url, updateInfo.expected_sha256)
                     .then(onStatusMessage)
-                    .catch((e) => onStatusMessage(String(e)))
-                }
-                className="btn-cta px-4 py-2 rounded-lg text-xs font-semibold"
+                    .catch((e) => {
+                      onStatusMessage(String(e));
+                      setInstallingUpdate(false);
+                    });
+                }}
+                className="btn-cta px-4 py-2 rounded-xl text-xs font-semibold"
                 style={{ background: "var(--success)", color: "#000" }}
               >
-                Скачать и установить
+                {installingUpdate ? "Загрузка и установка..." : "Скачать и установить"}
               </button>
             )}
           </div>
